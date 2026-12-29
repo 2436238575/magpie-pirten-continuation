@@ -67,8 +67,10 @@
     }
 
     $('subtitle').textContent =
-      `折叠阈值 ${cfg.triggerTurns ?? 90}→${cfg.maxRetainedTurns ?? 14} · 轮换阈值 ${cfg.rotateEvery ?? 90} · 图片策略 ${cfg.visionMode || 'cache'} · 更新于 ${fmtTime(data.generatedAt)}`;
+      `收尾提醒 ${cfg.warnTurns ?? 80} 轮 · 折叠 ${cfg.foldEnabled ? '开' : '关'} · 图片策略 ${cfg.visionMode || 'cache'} · 更新于 ${fmtTime(data.generatedAt)}`;
 
+    const warnTurns = cfg.warnTurns ?? 80;
+    const suggestWrapUp = (sessions.maxCount ?? 0) >= warnTurns;
     const notice = $('noticeBanner');
     if (routing.routedToRelay === false) {
       notice.hidden = false;
@@ -76,12 +78,15 @@
     } else if (!relay.ready) {
       notice.hidden = false;
       notice.textContent = '本地中继尚未处于就绪状态；可在 Magpie 插件列表重启本插件或查看日志。';
+    } else if (suggestWrapUp) {
+      notice.hidden = false;
+      notice.textContent = `当前会话已达到 ${sessions.maxCount} 轮（提醒阈值 ${warnTurns} 轮）；Pirten 100 轮后无法继续，请尽快收尾并新开会话。`;
     } else {
       notice.hidden = true;
       notice.textContent = '';
     }
 
-    $('kpiSession').textContent = `${sessions.maxCount ?? 0} / ${cfg.rotateEvery ?? 90}`;
+    $('kpiSession').textContent = `${sessions.maxCount ?? 0} / ${warnTurns}`;
     $('kpiSessionMeta').textContent = `持久化会话 ${sessions.total ?? 0} 个 · 当前并发 ${relay.active ?? 0}`;
 
     $('kpiRelay').textContent = `${relay.requests ?? 0} / ${relay.rotations ?? 0}`;
@@ -103,7 +108,7 @@
       const row = el('div', 'session-row');
       const top = el('div', 'session-top');
       top.appendChild(el('span', 'mono', `#${s.idShort}`));
-      top.appendChild(el('span', 'mono', `${s.count} / ${s.rotateEvery}（余 ${s.remaining}）`));
+      top.appendChild(el('span', 'mono',`${s.count} / ${s.warnTurns ?? warnTurns}（余 ${s.remaining}）`));
       const track = el('div', 'bar-track');
       const fill = el('div', `bar-fill ${s.state === 'rotate' ? 'rotate' : s.state === 'near' ? 'near' : ''}`);
       fill.style.width = `${Math.min(100, Math.round((s.ratio || 0) * 100))}%`;
@@ -152,6 +157,8 @@
       ['监听地址', `http://127.0.0.1:${relay.port || cfg.port || 18886}/v1`],
       ['当前 pirten 地址', routing.endpointLabel || '—'],
       ['图片预处理模式', cfg.visionMode || 'cache'],
+      ['收尾提醒阈值', `${cfg.warnTurns ?? 80} 轮`],
+      ['foldEnabled', String(Boolean(cfg.foldEnabled))],
       ['stripContinuationFields', String(Boolean(cfg.stripContinuationFields))],
       ['rotatePromptCacheKey', String(Boolean(cfg.rotatePromptCacheKey))],
     ];

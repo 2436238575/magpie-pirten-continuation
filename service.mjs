@@ -13,7 +13,8 @@ const DATA_JS_PATH = join(HERE, 'page', 'data.js')
 const DEFAULT_UPSTREAM = 'https://free.pirten.com/v1'
 const DEFAULT_GEMINI_BASE = 'https://api.pirten.com/v1beta'
 const DEFAULT_PORT = 18886
-const DEFAULT_ROTATE_EVERY = 90
+const DEFAULT_ROTATE_EVERY = 0
+const DEFAULT_WARN_TURNS = 80
 const DEFAULT_VISION_MODE = 'cache'
 
 function normalizeServiceOptions(raw = {}) {
@@ -34,7 +35,9 @@ function normalizeServiceOptions(raw = {}) {
     enabled: source.enabled !== false,
     triggerTurns: num(source.triggerTurns, 90, 2, 99),
     maxRetainedTurns: num(source.maxRetainedTurns, 14, 1, 98),
-    rotateEvery: num(source.rotateEvery, DEFAULT_ROTATE_EVERY, 1, 99),
+    rotateEvery: num(source.rotateEvery, DEFAULT_ROTATE_EVERY, 0, 99),
+    warnTurns: num(source.warnTurns, DEFAULT_WARN_TURNS, 1, 99),
+    foldEnabled: source.foldEnabled === true,
     port: num(source.port, DEFAULT_PORT, 1, 65535),
     visionMode,
     upstreamBase,

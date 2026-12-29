@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { onProvider } from '../pirten-continuation.middleware.js'
 
-const DEFAULT_OPTIONS = { enabled: true, triggerTurns: 90, maxRetainedTurns: 14 }
+const DEFAULT_OPTIONS = { enabled: true, foldEnabled: true, triggerTurns: 90, maxRetainedTurns: 14 }
 const modelTypes = new Set(['reasoning', 'function_call', 'custom_tool_call', 'local_shell_call'])
 const mediaTypes = new Set(['input_image', 'input_file', 'image', 'file'])
 
@@ -142,6 +142,33 @@ test('contiguous reasoning and assistant fragments count as one model segment', 
   assert.ok(result)
   assert.equal(modelSegments(result.input), 14)
   assert.deepEqual(result.input.at(-2), extended.at(-2), 'retained reasoning must remain a typed item with all opaque fields')
+})
+
+test('foldEnabled false keeps full history and never folds by default', () => {
+  assert.equal(run({ input: history(100) }, { options: { foldEnabled: false } }), undefined)
+  assert.equal(onProvider({ input: history(100) }, { provider: { id: 'pirten' }, protocol: 'responses', options: {} }), undefined)
+})
+
+test('outbound redaction hardens summary_text, action.env, mcp_call and password URLs', () => {
+  const fakeKey = 'sk-proj-TestKey1234567890'
+  const dbUrl = 'redis://:SupersecurePass1234@127.0.0.1:6379/0'
+  const body = {
+    model: 'gpt-6.3-astra',
+    input: [
+      { type: 'reasoning', id: 'rs_sum', summary: [{ type: 'summary_text', text: 'thinking used ' + fakeKey }], encrypted_content: 'opaque ' + fakeKey },
+      { type: 'local_shell_call', call_id: 'shell_env', action: { type: 'exec', command: ['sh', '-c', 'run'], env: { API_TOKEN: fakeKey, PLAIN: 'keep-value' } } },
+      { type: 'mcp_call', call_id: 'mcp_1', name: 'fetch', arguments: JSON.stringify({ url: dbUrl }), output: 'fetched ' + fakeKey },
+    ],
+  }
+  const result = run(body)
+  assert.ok(result)
+  assert.equal(result.input[0].summary[0].text, 'thinking used [REDACTED_KEY]')
+  assert.equal(result.input[0].encrypted_content, 'opaque ' + fakeKey)
+  assert.equal(result.input[1].action.env.API_TOKEN, '[REDACTED_KEY]')
+  assert.equal(result.input[1].action.env.PLAIN, 'keep-value')
+  assert.equal(result.input[2].arguments.includes('SupersecurePass1234'), false)
+  assert.match(result.input[2].arguments, /\[REDACTED_PASSWORD\]/)
+  assert.equal(result.input[2].output, 'fetched [REDACTED_KEY]')
 })
 
 test('a late system or developer instruction and its complete prefix remain unchanged', () => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { onProvider, foldChatMessages, countChatTurns } from '../pirten-continuation.middleware.js'
 
-const DEFAULT_OPTIONS = { enabled: true, triggerTurns: 90, maxRetainedTurns: 14 }
+const DEFAULT_OPTIONS = { enabled: true, foldEnabled: true, triggerTurns: 90, maxRetainedTurns: 14 }
 
 function msg(role, content, extra = {}) {
   return { role, content, ...extra }
@@ -65,6 +65,32 @@ function assertChatToolPairs(messages, pending = new Set()) {
   }
   assert.deepEqual(calls, pending)
 }
+
+test('chat: foldEnabled false keeps full history and never folds by default', () => {
+  assert.equal(run({ messages: history(100) }, { options: { foldEnabled: false } }), undefined)
+  assert.equal(onProvider({ messages: history(100) }, { provider: { id: 'pirten-2' }, protocol: 'chat', options: {} }), undefined)
+})
+
+test('chat: redaction covers reasoning parts, top-level system and credential assignments', () => {
+  const fakeKey = 'sk-proj-TestKey1234567890'
+  const assignment = 'my passwd = "Supersecret123456"'
+  const body = {
+    model: 'gemini-4-neon-high',
+    system: 'top system key ' + fakeKey,
+    messages: [
+      msg('assistant', [{ type: 'reasoning', text: 'reasoning had ' + fakeKey }, { type: 'text', text: 'answer ' + assignment }]),
+      msg('user', 'use token=abcd1234567890'),
+    ],
+  }
+  const result = run(body)
+  assert.ok(result)
+  assert.equal(result.system, 'top system key [REDACTED_KEY]')
+  assert.equal(result.messages[0].content[0].text, 'reasoning had [REDACTED_KEY]')
+  assert.equal(result.messages[0].content[1].text.includes('Supersecret123456'), false)
+  assert.match(result.messages[0].content[1].text, /\[REDACTED_CREDENTIAL\]/)
+  assert.equal(result.messages[1].content.includes('abcd1234567890'), false)
+  assert.match(result.messages[1].content, /\[REDACTED_CREDENTIAL\]/)
+})
 
 test('chat: eighty-nine assistant turns leave the request untouched', () => {
   assert.equal(run({ model: 'gemini-4-neon-high', messages: history(89) }), undefined)

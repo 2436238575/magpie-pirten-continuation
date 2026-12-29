@@ -454,11 +454,11 @@ test('does not retry sensitive-content 400 and records category as sensitive_blo
   } finally { await f.dispose() }
 })
 
-test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-Agent', async () => {
-  const seen = []
+test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-Agent', async () => {  const seen = []
   const upstream = http.createServer((req, res) => {
     seen.push({ url: req.url, headers: req.headers })
-    if (req.url.startsWith('/v1/models')) response(res, 200, { data: [{ id: 'gpt-6.3-astra', object: 'model' }] })
+    if (req.url === '/v1/models/gpt-6.3-astra') response(res, 200, { id: 'gpt-6.3-astra', object: 'model' })
+    else if (req.url.startsWith('/v1/models')) response(res, 200, { data: [{ id: 'gpt-6.3-astra', object: 'model' }] })
     else response(res, 200, { models: [{ displayName: 'gemini-4-neon-high', name: 'models/gemini-4-neon-high' }] })
   })
   const dir = await mkdtemp(join(tmpdir(), 'pirten-relay-models-'))
@@ -478,6 +478,13 @@ test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-A
     assert.equal(seen[0].url, '/v1/models')
     assert.equal(seen[0].headers.authorization, 'Bearer openai-key')
 
+    const one = await fetch(base + '/v1/models/gpt-6.3-astra', { headers: { authorization: 'Bearer openai-key' } })
+    assert.equal(one.status, 200)
+    assert.equal((await one.json()).id, 'gpt-6.3-astra')
+    assert.equal(seen[1].url, '/v1/models/gpt-6.3-astra')
+    assert.equal((await fetch(base + '/v1/models/..%2fsecret', { headers: { authorization: 'Bearer openai-key' } })).status, 400)
+    assert.equal(seen.length, 2, 'path traversal must not reach upstream')
+
     assert.equal((await fetch(base + '/v1/models')).status, 401)
 
     const gemini = await fetch(base + '/v1beta/models?pageSize=1000', {
@@ -487,15 +494,15 @@ test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-A
     const geminiBody = await gemini.json()
     assert.equal(geminiBody.models[0].name, 'models/gemini-4-neon-high')
     assert.equal(geminiBody.models[0].id, 'gemini-4-neon-high', 'Magpie models.url reads id, not a models/ prefixed name')
-    assert.equal(seen[1].url, '/v1beta/models?pageSize=1000')
-    assert.equal(seen[1].headers['x-goog-api-key'], 'gemini-key')
-    assert.match(seen[1].headers['user-agent'], /^opencode\//)
+    assert.equal(seen[2].url, '/v1beta/models?pageSize=1000')
+    assert.equal(seen[2].headers['x-goog-api-key'], 'gemini-key')
+    assert.match(seen[2].headers['user-agent'], /^opencode\//)
 
     const allowed = await fetch(base + '/v1beta/models', {
       headers: { 'x-goog-api-key': 'gemini-key', 'user-agent': 'GeminiCLI/0.1.0' },
     })
     assert.equal(allowed.status, 200)
-    assert.equal(seen[2].headers['user-agent'], 'GeminiCLI/0.1.0')
+    assert.equal(seen[3].headers['user-agent'], 'GeminiCLI/0.1.0')
 
     const browser = await fetch(base + '/v1beta/models', {
       headers: { 'x-goog-api-key': 'gemini-key', origin: 'https://page.invalid' },
@@ -506,4 +513,27 @@ test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-A
     await close(upstream)
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('default rotateEvery is 0 and keeps session headers unchanged', async () => {
+  const seen = []
+  const f = await fixture((req, res) => { seen.push(req.headers['x-session-id']); response(res, 200, { ok: true }) })
+  try {
+    for (let i = 0; i < 3; i += 1) {
+      const r = await fetch(f.base + '/v1/responses', {
+        method: 'POST',
+        headers: { authorization: 'Bearer test', 'x-session-id': 'same-session', 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'm', input: [{ role: 'user', content: 'hi' }] }),
+      })
+      assert.equal(r.status, 200)
+    }
+    assert.equal(seen.length, 3)
+    assert.equal(seen[1], seen[0])
+    assert.equal(seen[2], seen[0])
+    assert.notEqual(seen[0], 'same-session')
+    const health = await fetch(f.base + '/health').then(res => res.json())
+    assert.equal(health.rotations, 0)
+    const state = JSON.parse(await readFile(f.relay.stateFile, 'utf8'))
+    assert.equal(Object.values(state.sessions)[0].count, 3)
+  } finally { await f.dispose() }
 })
