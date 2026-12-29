@@ -87,6 +87,23 @@ test('chat: full history folds to one checkpoint and fourteen recent turns', () 
   }
 })
 
+test('chat: inline images are extracted to checkpoint attachments instead of JSON text', () => {
+  const imgUrl = 'data:image/png;base64,' + 'B'.repeat(2048)
+  const imagePart = { type: 'image_url', image_url: { url: imgUrl, detail: 'high' } }
+  const messages = history(100)
+  messages[0] = msg('user', [{ type: 'text', text: 'look at this screenshot' }, imagePart])
+  const result = run({ messages })
+  assert.ok(result)
+  const checkpoint = result.messages[0]
+  assert.equal(checkpoint.role, 'user')
+  assert.ok(Array.isArray(checkpoint.content))
+  assert.equal(checkpoint.content[0].type, 'text')
+  assert.equal(checkpoint.content[0].text.includes('B'.repeat(2048)), false, 'raw base64 must not bloat checkpoint text')
+  assert.match(checkpoint.content[0].text, /archived_attachment_index/)
+  assert.deepEqual(checkpoint.content[1], imagePart)
+  assert.equal(countChatTurns(result.messages), 14)
+})
+
 test('chat: tool calls and results stay paired across the fold boundary', () => {
   const messages = []
   for (let cycle = 0; cycle < 50; cycle += 1) {

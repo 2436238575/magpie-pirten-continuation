@@ -484,7 +484,9 @@ test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-A
       headers: { 'x-goog-api-key': 'gemini-key', 'user-agent': 'magpie/0.1.7926' },
     })
     assert.equal(gemini.status, 200)
-    assert.equal((await gemini.json()).models[0].name, 'models/gemini-4-neon-high')
+    const geminiBody = await gemini.json()
+    assert.equal(geminiBody.models[0].name, 'models/gemini-4-neon-high')
+    assert.equal(geminiBody.models[0].id, 'gemini-4-neon-high', 'Magpie models.url reads id, not a models/ prefixed name')
     assert.equal(seen[1].url, '/v1beta/models?pageSize=1000')
     assert.equal(seen[1].headers['x-goog-api-key'], 'gemini-key')
     assert.match(seen[1].headers['user-agent'], /^opencode\//)

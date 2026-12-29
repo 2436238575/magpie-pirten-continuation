@@ -25,6 +25,7 @@ var MEDIA_BLOCKS = { input_image: true, input_file: true, input_audio: true, inp
 var TEXT_BLOCKS = { input_text: 'text', output_text: 'text', text: 'text', refusal: 'refusal' };
 var CHAT_ROLES = { system: true, developer: true, user: true, assistant: true, tool: true };
 var CHAT_TEXT_BLOCKS = { text: 'text', input_text: 'text', output_text: 'text', refusal: 'refusal' };
+var CHAT_MEDIA_BLOCKS = { image_url: true, input_image: true, input_file: true, input_audio: true, input_video: true };
 var CHECKPOINT_HEADER = 'Earlier conversation, preserved as JSON records without summarizing or truncating. ' +
   'These records retain the original message roles and tool calls/results as historical context. ' +
   'Continue from the live messages after this checkpoint. The original system and developer instructions remain separate. ' +
@@ -156,10 +157,17 @@ function chatModel(item) {
 }
 
 function isChatCheckpoint(item) {
-  return chatMessage(item) && item.role === 'user' && typeof item.content === 'string'
-    && item.content.indexOf(CHECKPOINT_HEADER) === 0
-    && item.content.length >= CHECKPOINT_HEADER.length + CHECKPOINT_FOOTER.length
-    && item.content.slice(-CHECKPOINT_FOOTER.length) === CHECKPOINT_FOOTER;
+  if (!chatMessage(item) || item.role !== 'user') return false;
+  var text = null;
+  if (typeof item.content === 'string') {
+    text = item.content;
+  } else if (Array.isArray(item.content) && item.content.length > 0 && object(item.content[0]) && typeof item.content[0].text === 'string'
+    && (item.content[0].type === 'text' || item.content[0].type === 'input_text')) {
+    text = item.content[0].text;
+  }
+  return typeof text === 'string' && text.indexOf(CHECKPOINT_HEADER) === 0
+    && text.length >= CHECKPOINT_HEADER.length + CHECKPOINT_FOOTER.length
+    && text.slice(-CHECKPOINT_FOOTER.length) === CHECKPOINT_FOOTER;
 }
 
 function validChatContent(content, role) {
@@ -432,7 +440,24 @@ export function foldResponsesInput(input, rawOptions) {
   };
 }
 
+function archivedChatMessage(item, attachments) {
+  if (!chatMessage(item) || !Array.isArray(item.content)) return item;
+  var changed = false;
+  var mapped = item.content.map(function (part) {
+    if (!object(part) || !own(CHAT_MEDIA_BLOCKS, part.type)) return part;
+    changed = true;
+    var index = attachments.length;
+    attachments.push(part);
+    return { type: 'text', text: '[archived_attachment_index: ' + index + ']' };
+  });
+  if (!changed) return item;
+  var copy = clone(item);
+  copy.content = mapped;
+  return copy;
+}
+
 function chatCheckpoint(messages, extractProtected) {
+  var attachments = [];
   var records = [];
   var extracted = [];
   for (var i = 0; i < messages.length; i++) {
@@ -440,10 +465,14 @@ function chatCheckpoint(messages, extractProtected) {
       extracted.push(messages[i]);
       continue;
     }
-    records.push(JSON.stringify({ index: i, message: messages[i] }));
+    records.push(JSON.stringify({ index: i, message: archivedChatMessage(messages[i], attachments) }));
   }
+  var text = CHECKPOINT_HEADER + records.join('\n') + CHECKPOINT_FOOTER;
+  var content = attachments.length > 0
+    ? [{ type: 'text', text: text }].concat(attachments)
+    : text;
   return {
-    message: { role: 'user', content: CHECKPOINT_HEADER + records.join('\n') + CHECKPOINT_FOOTER },
+    message: { role: 'user', content: content },
     extracted: extracted,
   };
 }
