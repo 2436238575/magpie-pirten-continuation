@@ -161,6 +161,91 @@ test('the latest native compaction barrier and complete prefix are never reinter
   assertSimpleFold(run({ input }), input, prefix)
 })
 
+function codexModelSegments(input) {
+  const types = new Set([...modelTypes, 'agent_message'])
+  let count = 0
+  let previousWasModel = false
+  for (const item of input) {
+    const isModel = item?.role === 'assistant' || types.has(item?.type)
+    if (isModel && !previousWasModel) count += 1
+    previousWasModel = isModel
+  }
+  return count
+}
+
+test('Codex additional_tools, agent_message and interleaved command_sessions updates still fold losslessly', () => {
+  const leadingTools = {
+    type: 'additional_tools', id: 'at_start', role: 'developer',
+    tools: [{ type: 'namespace', name: 'functions', tools: [] }],
+  }
+  const midTools = {
+    type: 'additional_tools', id: 'at_mid', role: 'developer',
+    tools: [{ type: 'custom', name: 'exec', description: 'run code' }],
+  }
+  const leading = [
+    leadingTools,
+    message('developer', 'You are Codex, the primary agent.'),
+    message('developer', '<app-context>desktop workspace</app-context>'),
+  ]
+  const input = [...leading]
+  for (let turn = 0; turn < 100; turn += 1) {
+    input.push(message('user', marker('user', turn)), message('assistant', marker('assistant', turn)))
+    if (turn === 50) input.push(midTools)
+    if (turn >= 10 && turn % 5 === 0) {
+      input.push(message('developer', '<command_sessions>running ' + turn + '</command_sessions>'))
+    }
+    if (turn % 13 === 0) {
+      input.push({
+        type: 'agent_message', id: 'amsg_' + turn, author: '/root/child', recipient: '/root',
+        content: [
+          { type: 'input_text', text: 'agent-note-' + turn },
+          { type: 'encrypted_content', encrypted_content: 'opaque-agent-' + turn },
+        ],
+      })
+    }
+  }
+  const result = run({ input })
+  assert.ok(result, 'real Codex item shapes must not disable folding')
+  assert.deepEqual(result.input.slice(0, leading.length), leading, 'leading tools and developer instructions stay untouched')
+  assert.equal(result.input[leading.length].role, 'user')
+  const checkpointText = result.input[leading.length].content[0].text
+  assert.match(checkpointText, /pirten-continuation-checkpoint/)
+  assert.equal(checkpointText.includes('<command_sessions>'), false, 'runtime developer updates must stay top-level')
+  assert.equal(codexModelSegments(result.input) <= 16, true, 'visible model turns must drop near maxRetainedTurns')
+  assert.ok(codexModelSegments(result.input) >= 14)
+  const originalInstructions = input.filter((item) => item.type === 'additional_tools'
+    || (item.type === 'message' && ['system', 'developer'].includes(item.role)))
+  const resultInstructions = result.input.filter((item) => item.type === 'additional_tools'
+    || (item.type === 'message' && ['system', 'developer'].includes(item.role)))
+  assert.deepEqual(resultInstructions, originalInstructions, 'every instruction and tools item stays top-level and exact')
+  assert.deepEqual(result.input.filter((item) => item.type === 'additional_tools'), [leadingTools, midTools])
+  for (let turn = 0; turn < 100; turn += 1) {
+    assertRecoverable(result.input, marker('user', turn))
+    assertRecoverable(result.input, marker('assistant', turn))
+  }
+  for (let turn = 0; turn < 100; turn += 13) {
+    assertRecoverable(result.input, 'agent-note-' + turn)
+    assertRecoverable(result.input, 'opaque-agent-' + turn)
+  }
+})
+
+test('a late developer update with too few following turns folds older history and stays top-level', () => {
+  const late = message('developer', '<command_sessions>running 4242</command_sessions>')
+  const input = [...history(95), late, ...history(5, 95)]
+  const result = run({ input })
+  assert.ok(result)
+  assert.equal(result.input[0].role, 'user')
+  assert.match(result.input[0].content[0].text, /pirten-continuation-checkpoint/)
+  assert.equal(result.input[0].content[0].text.includes('<command_sessions>'), false)
+  assert.deepEqual(result.input.filter((item) => item.role === 'developer'), [late])
+  assert.equal(modelSegments(result.input), 14)
+  assert.deepEqual(result.input.slice(-28), input.slice(-28))
+  for (let turn = 0; turn < 100; turn += 1) {
+    assertRecoverable(result.input, marker('user', turn))
+    assertRecoverable(result.input, marker('assistant', turn))
+  }
+})
+
 test('multi-megabyte images and files retain their complete typed blocks after folding', () => {
   const input = history(100)
   input[0].content.push(
@@ -358,6 +443,21 @@ test('input_audio and input_video blocks are accepted and extracted to checkpoin
   assert.equal(cp.content[0].text.includes(videoUrl), false)
   assert.deepEqual(cp.content[1], { type: 'input_audio', input_audio: { data: audioData, format: 'wav' } })
   assert.deepEqual(cp.content[2], { type: 'input_video', video_url: videoUrl })
+})
+
+test('agent_message text is redacted while encrypted_content stays untouched', () => {
+  const secret = 'sk-proj-TestKey1234567890'
+  const agent = {
+    type: 'agent_message', id: 'amsg_redact', author: '/root/child', recipient: '/root',
+    content: [
+      { type: 'input_text', text: 'forward ' + secret },
+      { type: 'encrypted_content', encrypted_content: 'opaque ' + secret },
+    ],
+  }
+  const result = run({ input: [agent] })
+  assert.ok(result)
+  assert.equal(result.input[0].content[0].text, 'forward [REDACTED_KEY]')
+  assert.equal(result.input[0].content[1].encrypted_content, 'opaque ' + secret)
 })
 
 test('outbound redaction masks secret-like tokens without touching normal hyphenated words or opaque fields', () => {

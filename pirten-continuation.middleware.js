@@ -11,6 +11,7 @@ var MODEL_ITEMS = {
   mcp_call: true,
   image_generation_call: true,
   code_interpreter_call: true,
+  agent_message: true,
 };
 
 var CALL_OUTPUTS = {
@@ -132,6 +133,14 @@ function protectedMessage(item) {
   return message(item) && (item.role === 'system' || item.role === 'developer');
 }
 
+function additionalTools(item) {
+  return object(item) && item.type === 'additional_tools' && Array.isArray(item.tools);
+}
+
+function keptInstruction(item) {
+  return protectedMessage(item) || additionalTools(item);
+}
+
 function isCheckpoint(item) {
   if (!message(item) || item.role !== 'user' || !Array.isArray(item.content) || item.content.length === 0) return false;
   var first = item.content[0];
@@ -184,6 +193,7 @@ function validItem(item) {
   if (own(PAIR_CALLS, item.type)) return Boolean(callId(item, false));
   if (own(CALL_OUTPUTS, item.type)) return Boolean(callId(item, true)) && own(item, 'output');
   if (item.type === 'reasoning') return Array.isArray(item.summary) || typeof item.encrypted_content === 'string';
+  if (item.type === 'additional_tools') return additionalTools(item);
   return own(MODEL_ITEMS, item.type);
 }
 
@@ -221,7 +231,7 @@ function extractMediaFromArray(blocks, attachments) {
 }
 
 function archivedItem(item, attachments) {
-  if (message(item) && Array.isArray(item.content)) {
+  if ((message(item) || (object(item) && item.type === 'agent_message')) && Array.isArray(item.content)) {
     var nextContent = extractMediaFromArray(item.content, attachments);
     if (nextContent === item.content) return item;
     var msgCopy = clone(item);
@@ -238,43 +248,66 @@ function archivedItem(item, attachments) {
   return item;
 }
 
-function checkpoint(items) {
+function checkpoint(items, extractProtected) {
   var attachments = [];
   var records = [];
+  var extracted = [];
   for (var i = 0; i < items.length; i++) {
+    if (extractProtected && keptInstruction(items[i])) {
+      extracted.push(items[i]);
+      continue;
+    }
     records.push(JSON.stringify({ index: i, item: archivedItem(items[i], attachments) }));
   }
   var text = CHECKPOINT_HEADER + records.join('\n') + CHECKPOINT_FOOTER;
-  return { type: 'message', role: 'user', content: [{ type: 'input_text', text: text }].concat(attachments) };
+  return {
+    message: { type: 'message', role: 'user', content: [{ type: 'input_text', text: text }].concat(attachments) },
+    extracted: extracted,
+  };
 }
 
 /**
  * Fold a complete Responses input prefix, leaving a tool-pair-safe recent tail.
- * The latest compaction and latest system/developer message are hard barriers.
+ * The latest compaction and existing checkpoint are hard barriers. Leading
+ * system/developer instructions and additional_tools stay as an untouched prefix.
+ * A later system/developer instruction stays a hard barrier when enough model turns
+ * follow it; otherwise older history folds across it and the instruction moves out
+ * of the checkpoint as a separate top-level item rather than user text.
  * Unknown items/blocks or orphan outputs make the request ineligible to fold.
  * No provider-specific cumulative-call limit can be proven reset by this operation.
  */
 export function foldResponsesInput(input, rawOptions) {
   if (!Array.isArray(input)) return null;
   var options = normalizeConfig(rawOptions);
-  var start = 0;
+  var baseStart = 0;
   for (var i = 0; i < input.length; i++) {
-    if (object(input[i]) && (input[i].type === 'compaction'
-      || protectedMessage(input[i]) || isCheckpoint(input[i]))) start = i + 1;
+    if (object(input[i]) && (input[i].type === 'compaction' || isCheckpoint(input[i]))) baseStart = i + 1;
   }
+  var prefixEnd = 0;
+  while (prefixEnd < input.length && keptInstruction(input[prefixEnd])) prefixEnd++;
+  if (prefixEnd > baseStart) baseStart = prefixEnd;
   var priorCheckpoints = 0;
-  for (i = 0; i < start; i++) {
+  for (i = 0; i < baseStart; i++) {
     if (isCheckpoint(input[i])) priorCheckpoints++;
   }
-  var before = countModelTurns(input, start);
+  var before = countModelTurns(input, baseStart);
   if (before < options.triggerTurns) return null;
+
+  var lastProtected = baseStart - 1;
+  for (i = baseStart; i < input.length; i++) {
+    if (keptInstruction(input[i])) lastProtected = i;
+  }
+  var legacyStart = lastProtected + 1;
+  var extractProtected = lastProtected >= baseStart && countModelTurns(input, legacyStart) < options.triggerTurns;
+  var foldStart = extractProtected ? baseStart : legacyStart;
+  var beforeFold = extractProtected ? before : countModelTurns(input, foldStart);
 
   var pending = Object.create(null);
   var seen = Object.create(null);
   var pendingCount = 0;
   var safe = [];
   var flags = [];
-  for (i = start; i < input.length; i++) {
+  for (i = foldStart; i < input.length; i++) {
     var item = input[i];
     if (!validItem(item)) return null;
     safe[i] = pendingCount === 0;
@@ -294,24 +327,24 @@ export function foldResponsesInput(input, rawOptions) {
   }
   var suffixTurns = [];
   suffixTurns[input.length] = 0;
-  for (i = input.length - 1; i >= start; i--) {
+  for (i = input.length - 1; i >= foldStart; i--) {
     suffixTurns[i] = suffixTurns[i + 1] + (flags[i] && !flags[i + 1] ? 1 : 0);
   }
-  var cut = start;
+  var cut = foldStart;
   while (cut < input.length && suffixTurns[cut] > options.maxRetainedTurns) cut++;
   // Move back to a safe edge rather than orphaning a call/output or dividing one
   // contiguous model response. This may retain a few extra complete tool turns.
-  while (cut > start && (!safe[cut] || (flags[cut - 1] && flags[cut]))) cut--;
-  if (cut <= start || cut >= input.length || suffixTurns[cut] >= options.triggerTurns) return null;
-  var folded = input.slice(start, cut);
+  while (cut > foldStart && (!safe[cut] || (flags[cut - 1] && flags[cut]))) cut--;
+  if (cut <= foldStart || cut >= input.length || suffixTurns[cut] >= options.triggerTurns) return null;
+  var folded = input.slice(foldStart, cut);
   if (countModelTurns(folded) === 0) return null;
-  var replacement = checkpoint(folded);
+  var replacement = checkpoint(folded, extractProtected);
   return {
-    input: input.slice(0, start).concat([replacement], input.slice(cut)),
-    beforeTurns: before,
+    input: input.slice(0, foldStart).concat([replacement.message], replacement.extracted, input.slice(cut)),
+    beforeTurns: beforeFold,
     afterTurns: suffixTurns[cut],
     retainedTurns: suffixTurns[cut],
-    foldedItems: cut - start,
+    foldedItems: cut - foldStart,
     epoch: priorCheckpoints + 1,
   };
 }
@@ -417,6 +450,11 @@ function redactItem(item, redactText) {
       var nextBlocks = redactBlocks(item.content, redactText);
       if (nextBlocks !== item.content) ensure().content = nextBlocks;
     }
+    return copy || item;
+  }
+  if (item.type === 'agent_message' && Array.isArray(item.content)) {
+    var nextAgentBlocks = redactBlocks(item.content, redactText);
+    if (nextAgentBlocks !== item.content) ensure().content = nextAgentBlocks;
     return copy || item;
   }
   if (own(CALL_OUTPUTS, item.type)) {

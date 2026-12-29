@@ -22,8 +22,9 @@
   - 仅作用于 `providerIds`（默认 `["pirten", "pirten-2"]`）且 `protocol === "responses"` 的请求。
   - 当可见模型输出段（`assistant` 与连续 `reasoning` / 工具调用等）达到 `triggerTurns`（默认 `90`）时，将较早历史无损序列化为单条 `user` checkpoint，保留最近 `maxRetainedTurns`（默认 `14`）段完整上下文、工具调用配对及尾部 `reasoning`（含 `encrypted_content`）。
   - 同时从 `message.content` 与 `function_call_output` / `custom_tool_call_output` / `local_shell_call_output` 的数组 `output` 中提取 `input_image` / `input_file` 至 checkpoint 附件区，避免把数 MB 图片的 base64 文本直接序列化进 checkpoint 文本造成 token 爆炸。
-  - 所有 `system` / `developer` 消息与最新 `compaction` / 严格匹配完整头部与尾部的既有 checkpoint 作为硬屏障不被跨越（用户粘贴代码片段含标签名不会误触发屏障）；未知结构或孤立工具输出保守跳过（返回 `undefined`）。
-  - 默认启用出站脱敏过滤（`redactSecrets: true`），仅在请求体文本字段（`instructions`、`message.content`、`reasoning.summary`、工具调用参数与文本输出、`local_shell_call.action.command`）中将疑似密钥（如 `sk-...`、`gh[pousr]_...`、`github_pat_...`、`glpat-...`、`AKIA`/`ASIA`、`AIza...`、`xox*-...`、JWT、PEM 私钥、长 `Bearer` token）替换为 JSON 安全占位符（如 `[REDACTED_KEY]`），不修改 `encrypted_content`、图片/文件/音视频 base64 与 ID 字段；并支持通过 `redactTerms`（不区分大小写字面量）与 `redactPatterns`（自定义正则）过滤私有域名或敏感词（避免在公开配置中硬编码个人域名）。
+  - 同时支持 Codex 当前请求中的 `additional_tools` 与 `agent_message` 项：`additional_tools` 始终作为顶层工具声明保留；`agent_message` 计入连续模型输出段，并按原样进入 checkpoint 或近期尾部。
+  - 开头连续的 `system` / `developer` 消息与 `additional_tools` 作为固定前缀保留；最新 `compaction` / 严格匹配完整头部与尾部的既有 checkpoint 仍为硬屏障。后续 `system` / `developer` 消息（如 Codex 随后台命令状态反复插入的 `<command_sessions>`）之后仍有足够模型输出段时按原逻辑作屏障；不足 `triggerTurns` 时继续折叠更早历史，并把被跨过的 `system` / `developer` / `additional_tools` 移到 checkpoint 之后作为独立顶层项，绝不序列化进 checkpoint 的 `user` 文本。用户粘贴代码片段含标签名不会误触发屏障；未知结构或孤立工具输出保守跳过（返回 `undefined`）。
+  - 默认启用出站脱敏过滤（`redactSecrets: true`），仅在请求体文本字段（`instructions`、`message.content`、`agent_message.content`、`reasoning.summary`、工具调用参数与文本输出、`local_shell_call.action.command`）中将疑似密钥（如 `sk-...`、`gh[pousr]_...`、`github_pat_...`、`glpat-...`、`AKIA`/`ASIA`、`AIza...`、`xox*-...`、JWT、PEM 私钥、长 `Bearer` token）替换为 JSON 安全占位符（如 `[REDACTED_KEY]`），不修改 `encrypted_content`、图片/文件/音视频 base64 与 ID 字段；并支持通过 `redactTerms`（不区分大小写字面量）与 `redactPatterns`（自定义正则）过滤私有域名或敏感词（避免在公开配置中硬编码个人域名）。
   - 默认仅在真正发生折叠时移除 `previous_response_id` / `conversation`；配合中继时建议开启 `stripContinuationFields: true`（仅适用于始终重发完整 `input` 的客户端）。
   - **注意**：配合 `pirten-relay` 使用时请保持 `rotatePromptCacheKey: false`，避免无会话头时中继将其误判为新会话、或在有会话头时被中继直接覆盖为 `alias`。
 - [service.mjs](service.mjs) + [lib/status-snapshot.mjs](lib/status-snapshot.mjs) + [page/](page/)（Magpie 插件宿主托管中继与监控页）：
@@ -64,7 +65,7 @@ npm test
 /Applications/magpie.app/Contents/MacOS/magpie plugin add <repo-dir>
 ```
 
-可选参数（示例，若客户端始终重发完整 `input` 建议开启 `stripContinuationFields`）：
+可选参数（示例，若客户端始终重发完整 `input` 建议开启 `stripContinuationFields`；Magpie 不会自动采用 `package.json` 里的 `magpie.options` 示例，需要显式执行 `magpie plugin options` 才会写入插件选项）：
 
 ```bash
 /Applications/magpie.app/Contents/MacOS/magpie plugin options magpie-pirten-continuation '{

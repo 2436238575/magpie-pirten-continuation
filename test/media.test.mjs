@@ -11,6 +11,9 @@ import { createMediaConverter, extractInlineImage, extractInlineMedia } from '..
 const execFileAsync = promisify(execFile)
 const TINY_PNG_BYTES = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const TINY_PNG_URL = `data:image/png;base64,${TINY_PNG_BYTES.toString('base64')}`
+// Cached paths are POSIX on macOS/Linux and drive-letter paths on Windows.
+const CACHED_PATH_RE = /：((?:\/|[A-Za-z]:[\\/])[^（]+)（/
+const POSIX_MODES = process.platform !== 'win32'
 
 function deepFreeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -96,12 +99,14 @@ test('cache mode persists inline user images with 0600 mode, deduplicates, prune
     assert.deepEqual(first.body.input[0].content[3], body.input[0].content[3])
     assert.deepEqual(first.body.input[1], body.input[1], 'custom_tool_call_output must remain intact')
 
-    const match = first.body.input[0].content[1].text.match(/：(\/[^（]+)（/)
+    const match = first.body.input[0].content[1].text.match(CACHED_PATH_RE)
     assert.ok(match, 'replacement text must include cached file path')
     const cachedPath = match[1]
     assert.deepEqual(await readFile(cachedPath), TINY_PNG_BYTES)
-    assert.equal((await stat(cachedPath)).mode & 0o777, 0o600)
-    assert.equal((await stat(dir)).mode & 0o777, 0o700)
+    if (POSIX_MODES) {
+      assert.equal((await stat(cachedPath)).mode & 0o777, 0o600)
+      assert.equal((await stat(dir)).mode & 0o777, 0o700)
+    }
 
     const repeat = await converter.convertBody(body)
     assert.equal(repeat.cacheHits, 1)
@@ -129,7 +134,7 @@ test('cache mode persists inline user images with 0600 mode, deduplicates, prune
     const multiRes = await converter.convertBody(multiBody)
     assert.equal(multiRes.converted, 3)
     for (const block of multiRes.body.input[0].content) {
-      const m = block.text.match(/：(\/[^（]+)（/)
+      const m = block.text.match(CACHED_PATH_RE)
       assert.ok(m && existsSync(m[1]), 'every image in the same request must remain on disk')
     }
   } finally {
@@ -145,7 +150,7 @@ test('ocr mode caches per image, handles empty text honestly, and preserves cont
     runOcr: async (filePath) => {
       runs++
       const bytes = await readFile(filePath)
-      assert.equal((await stat(filePath)).mode & 0o777, 0o600)
+      if (POSIX_MODES) assert.equal((await stat(filePath)).mode & 0o777, 0o600)
       return bytes.length === TINY_PNG_BYTES.length
         ? { engine: 'fake-ocr', text: 'CPU 100.0%' }
         : { engine: 'fake-ocr', text: '   ' }
@@ -351,9 +356,9 @@ test('cache mode persists inline audio, video, and files with strict allowlists 
     assert.equal(files.length, 4)
     for (const f of files) {
       assert.match(f, /^[a-f0-9]{64}\.(wav|mp3|mp4|pdf)$/)
-      assert.equal((await stat(join(dir, f))).mode & 0o777, 0o600)
+      if (POSIX_MODES) assert.equal((await stat(join(dir, f))).mode & 0o777, 0o600)
     }
-    const pdfPath = c[4].text.match(/：(\/[^（]+)（/)[1]
+    const pdfPath = c[4].text.match(CACHED_PATH_RE)[1]
     assert.deepEqual(await readFile(pdfPath), pdfBytes)
   } finally {
     await rm(dir, { recursive: true, force: true })

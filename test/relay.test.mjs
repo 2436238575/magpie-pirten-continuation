@@ -101,7 +101,7 @@ test('reserves counts and rotates before request rotateEvery+1', async () => {
     const state = JSON.parse(raw)
     assert.deepEqual(Object.keys(Object.values(state.sessions)[0]).sort(), ['alias', 'count'])
     assert.equal(Object.values(state.sessions)[0].count, 1)
-    assert.equal((await stat(f.relay.stateFile)).mode & 0o777, 0o600)
+    if (process.platform !== 'win32') assert.equal((await stat(f.relay.stateFile)).mode & 0o777, 0o600)
     assert.equal(f.relay.status.rotations, 1)
   } finally { await f.dispose() }
 })
