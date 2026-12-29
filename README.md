@@ -21,7 +21,7 @@
 - [pirten-continuation.middleware.js](pirten-continuation.middleware.js)（运行于 Magpie 内置 `moejs` 引擎，同步、ES2019、零依赖、无 I/O）：
   - 仅作用于 `providerIds`（默认 `["pirten", "pirten-2"]`）且 `protocol === "responses"` 或 `protocol === "chat"` 的请求。
   - Responses 协议下，当可见模型输出段（`assistant` 与连续 `reasoning` / 工具调用等）达到 `triggerTurns`（默认 `90`）时，将较早历史无损序列化为单条 `user` checkpoint，保留最近 `maxRetainedTurns`（默认 `14`）段完整上下文、工具调用配对及尾部 `reasoning`（含 `encrypted_content`）。
-  - Chat Completions 协议下（OpenCode → Magpie → `pirten-2` Gemini 分组）同样按 `assistant` 消息轮数折叠更早的 `messages`，保留最近 `maxRetainedTurns` 轮完整助手消息与 `tool` 结果，并保持 `tool_calls` / `tool_call_id` 配对不拆开，checkpoint 为一条 `user` 消息 JSON 记录。
+  - Chat Completions 协议下（OpenCode → Magpie → `pirten-2` Gemini 分组）同样按 `assistant` 消息轮数折叠更早的 `messages`，保留最近 `maxRetainedTurns` 轮完整助手消息与 `tool` 结果，并保持 `tool_calls` / `tool_call_id` 配对不拆开，checkpoint 为一条 `user` 消息 JSON 记录；`image_url` 等媒体 part 会被提取到 checkpoint 顶层附件，不序列化进 JSON 文本。
   - 同时从 `message.content` 与 `function_call_output` / `custom_tool_call_output` / `local_shell_call_output` 的数组 `output` 中提取 `input_image` / `input_file` 至 checkpoint 附件区，避免把数 MB 图片的 base64 文本直接序列化进 checkpoint 文本造成 token 爆炸。
   - 同时支持 Codex 当前请求中的 `additional_tools` 与 `agent_message` 项：`additional_tools` 始终作为顶层工具声明保留；`agent_message` 计入连续模型输出段，并按原样进入 checkpoint 或近期尾部。
   - 开头连续的 `system` / `developer` 消息与 `additional_tools` 作为固定前缀保留；最新 `compaction` / 严格匹配完整头部与尾部的既有 checkpoint 仍为硬屏障。后续 `system` / `developer` 消息（如 Codex 随后台命令状态反复插入的 `<command_sessions>`）之后仍有足够模型输出段时按原逻辑作屏障；不足 `triggerTurns` 时继续折叠更早历史，并把被跨过的 `system` / `developer` / `additional_tools` 移到 checkpoint 之后作为独立顶层项，绝不序列化进 checkpoint 的 `user` 文本。用户粘贴代码片段含标签名不会误触发屏障；未知结构或孤立工具输出保守跳过（返回 `undefined`）。
@@ -34,7 +34,7 @@
 - [lib/relay.mjs](lib/relay.mjs) + [bin/pirten-relay.mjs](bin/pirten-relay.mjs)（亦可独立运行 Node.js >= 22 进程）：
   - Magpie 中间件无法监听端口或发起网络请求，因此伪会话轮换与图片预处理运行在独立中继中。
   - 仅绑定 `127.0.0.1`，仅开放 `POST /v1/responses`、`GET /health`、`GET /v1/models` 与 `GET /v1beta/models`，并带并发上限（默认 32）。
-  - `GET /v1/models` 把 Magpie 对 `pirten` 的模型列表请求代理到 Responses 上游 `/v1/models`；`GET /v1beta/models` 代理到 Gemini 上游（默认 `https://api.pirten.com/v1beta`，可用 `geminiBase` / `--gemini-base` 配置），并在非 OpenCode / Gemini CLI 请求时把 User-Agent 设为 `opencode/1.19.6`，使 Magpie 的模型列表抓取能通过 `/v1beta` 的客户端校验。
+  - `GET /v1/models` 把 Magpie 对 `pirten` 的模型列表请求代理到 Responses 上游 `/v1/models`；`GET /v1beta/models` 代理到 Gemini 上游（默认 `https://api.pirten.com/v1beta`，可用 `geminiBase` / `--gemini-base` 配置），并做两件事：非 OpenCode / Gemini CLI 请求时把 User-Agent 设为 `opencode/1.19.6`，使 Magpie 的模型列表抓取能通过 `/v1beta` 的客户端校验；同时给 `models/xxx` 行补上无前缀 `id`，让 Magpie 的 `models.url` 解析出 `gemini-4-neon-high` 这类正确模型 ID。
   - 拒绝带 `Origin` 的浏览器来源请求（403）和缺少认证的请求（401；`/v1/responses` 需要 `Authorization`，模型列表接受 `Authorization` 或 `x-goog-api-key`）；遇到非空 `previous_response_id` / `conversation` 默认返回 409（拒绝静默丢弃）。
   - 持久化文件 `~/.config/magpie/pirten-continuation/sessions.json`（目录 `0700` / 文件 `0600`，原子写 + 带 `O_EXCL` 互斥保护的 PID 死锁回收，会话条目上限 `1024`），仅保存原会话标识的 SHA-256、随机 UUID `alias` 与计数；损坏 JSON 启动失败且不覆盖原文件。
   - 默认每 `90` 次请求前轮换 `alias`；同步轮换 `session_id` / `session-id` / `x-session-id` / `x-session-affinity`、`thread_id` / `thread-id` / `x-thread-id`、`conversation_id` / `conversation-id` / `x-conversation-id`、`x-codex-window-id`（保留 `:suffix`）、`x-codex-turn-metadata` 与 `body.client_metadata` 中的会话/线程/窗口/轮次标识（保留 `installation_id`）、`body.metadata` 中与原会话一致的标识、`prompt_cache_key`，以及与原会话 ID 相同的 `x-client-request-id`（独立请求 ID 保持原样）。
