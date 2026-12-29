@@ -11,6 +11,7 @@ const SERVICE_NAME = 'magpie-pirten-continuation'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DATA_JS_PATH = join(HERE, 'page', 'data.js')
 const DEFAULT_UPSTREAM = 'https://free.pirten.com/v1'
+const DEFAULT_GEMINI_BASE = 'https://api.pirten.com/v1beta'
 const DEFAULT_PORT = 18886
 const DEFAULT_ROTATE_EVERY = 90
 const DEFAULT_VISION_MODE = 'cache'
@@ -23,6 +24,7 @@ function normalizeServiceOptions(raw = {}) {
   }
   const visionMode = ['off', 'cache', 'ocr', 'magpie', 'auto'].includes(source.visionMode) ? source.visionMode : DEFAULT_VISION_MODE
   const upstreamBase = typeof source.upstreamBase === 'string' && source.upstreamBase.trim() ? source.upstreamBase.trim() : DEFAULT_UPSTREAM
+  const geminiBase = typeof source.geminiBase === 'string' && source.geminiBase.trim() ? source.geminiBase.trim() : DEFAULT_GEMINI_BASE
   let upstreamLabel = `${DEFAULT_UPSTREAM}/responses`
   try {
     const u = new URL(upstreamBase)
@@ -36,6 +38,7 @@ function normalizeServiceOptions(raw = {}) {
     port: num(source.port, DEFAULT_PORT, 1, 65535),
     visionMode,
     upstreamBase,
+    geminiBase,
     upstreamLabel,
     stripContinuationFields: source.stripContinuationFields === true,
     rotatePromptCacheKey: source.rotatePromptCacheKey === true,
@@ -129,6 +132,7 @@ async function startMonitorService(rawOptions = {}) {
       })
       const candidate = createRelay({
         upstreamBase: config.upstreamBase,
+        geminiBase: config.geminiBase,
         port: config.port,
         rotateEvery: config.rotateEvery,
         stateFile: config.stateFile,

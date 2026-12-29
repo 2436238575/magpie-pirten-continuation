@@ -1,7 +1,7 @@
 {
   "name": "magpie-pirten-continuation",
-  "version": "0.2.1",
-  "description": "Magpie gateway middleware, managed loopback relay, and monitoring page for continuing Pirten Responses conversations past 100 calls.",
+  "version": "0.3.0",
+  "description": "Magpie gateway middleware, managed loopback relay, model list proxy, and monitoring page for continuing Pirten Responses and Gemini (OpenCode) conversations.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -54,6 +54,7 @@
       "port": 18886,
       "visionMode": "cache",
       "upstreamBase": "https://free.pirten.com/v1",
+      "geminiBase": "https://api.pirten.com/v1beta",
       "rotatePromptCacheKey": false,
       "stripContinuationFields": true,
       "redactSecrets": true,
@@ -63,7 +64,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check pirten-continuation.middleware.js && node --check service.mjs && node --check bin/pirten-relay.mjs && node --check lib/relay.mjs && node --check lib/media.mjs && node --check lib/status-snapshot.mjs && node --check page/app.js && node --check test/continuation.test.mjs && node --check test/relay.test.mjs && node --check test/media.test.mjs && node --check test/snapshot.test.mjs",
+    "check": "node --check pirten-continuation.middleware.js && node --check service.mjs && node --check bin/pirten-relay.mjs && node --check lib/relay.mjs && node --check lib/media.mjs && node --check lib/status-snapshot.mjs && node --check page/app.js && node --check test/continuation.test.mjs && node --check test/chat-continuation.test.mjs && node --check test/relay.test.mjs && node --check test/media.test.mjs && node --check test/snapshot.test.mjs",
     "relay": "node ./bin/pirten-relay.mjs start"
   }
 }

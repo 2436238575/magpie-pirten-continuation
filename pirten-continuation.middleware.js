@@ -23,6 +23,8 @@ var CALL_OUTPUTS = {
 var PAIR_CALLS = { function_call: true, custom_tool_call: true, local_shell_call: true };
 var MEDIA_BLOCKS = { input_image: true, input_file: true, input_audio: true, input_video: true };
 var TEXT_BLOCKS = { input_text: 'text', output_text: 'text', text: 'text', refusal: 'refusal' };
+var CHAT_ROLES = { system: true, developer: true, user: true, assistant: true, tool: true };
+var CHAT_TEXT_BLOCKS = { text: 'text', input_text: 'text', output_text: 'text', refusal: 'refusal' };
 var CHECKPOINT_HEADER = 'Earlier conversation, preserved as JSON records without summarizing or truncating. ' +
   'These records retain the original message roles and tool calls/results as historical context. ' +
   'Continue from the live messages after this checkpoint. The original system and developer instructions remain separate. ' +
@@ -139,6 +141,87 @@ function additionalTools(item) {
 
 function keptInstruction(item) {
   return protectedMessage(item) || additionalTools(item);
+}
+
+function chatMessage(item) {
+  return object(item) && typeof item.role === 'string' && own(CHAT_ROLES, item.role);
+}
+
+function chatProtected(item) {
+  return chatMessage(item) && (item.role === 'system' || item.role === 'developer');
+}
+
+function chatModel(item) {
+  return chatMessage(item) && item.role === 'assistant';
+}
+
+function isChatCheckpoint(item) {
+  return chatMessage(item) && item.role === 'user' && typeof item.content === 'string'
+    && item.content.indexOf(CHECKPOINT_HEADER) === 0
+    && item.content.length >= CHECKPOINT_HEADER.length + CHECKPOINT_FOOTER.length
+    && item.content.slice(-CHECKPOINT_FOOTER.length) === CHECKPOINT_FOOTER;
+}
+
+function validChatContent(content, role) {
+  if (typeof content === 'string') return true;
+  if (content === null || content === undefined) return role === 'assistant';
+  if (!Array.isArray(content)) return false;
+  for (var i = 0; i < content.length; i++) {
+    var part = content[i];
+    if (!object(part) || typeof part.type !== 'string') return false;
+    if (own(CHAT_TEXT_BLOCKS, part.type)) {
+      if (typeof part[CHAT_TEXT_BLOCKS[part.type]] !== 'string') return false;
+    } else if (part.type === 'image_url') {
+      if (typeof part.image_url === 'string') continue;
+      if (!object(part.image_url) || typeof part.image_url.url !== 'string') return false;
+    } else if (part.type === 'input_image') {
+      if (typeof part.image_url !== 'string' && typeof part.file_id !== 'string') return false;
+    }
+  }
+  return true;
+}
+
+function validChatToolCalls(toolCalls) {
+  if (toolCalls === undefined) return true;
+  if (!Array.isArray(toolCalls)) return false;
+  for (var i = 0; i < toolCalls.length; i++) {
+    var call = toolCalls[i];
+    if (!object(call) || typeof call.id !== 'string' || !call.id || call.type !== 'function'
+      || !object(call.function) || typeof call.function.name !== 'string'
+      || typeof call.function.arguments !== 'string') return false;
+  }
+  return true;
+}
+
+function validChatMessage(item) {
+  if (!chatMessage(item)) return false;
+  if (!validChatContent(item.content, item.role)) return false;
+  if (item.role === 'assistant') {
+    if (item.function_call !== undefined || !validChatToolCalls(item.tool_calls)) return false;
+    if ((item.content === null || item.content === undefined) && !(Array.isArray(item.tool_calls) && item.tool_calls.length > 0)) return false;
+  } else {
+    if (item.tool_calls !== undefined) return false;
+    if (item.role === 'tool') {
+      if (typeof item.tool_call_id !== 'string' || !item.tool_call_id) return false;
+    } else if (item.tool_call_id !== undefined) {
+      return false;
+    }
+  }
+  if (item.role === 'user' && (item.content === null || item.content === undefined)) return false;
+  return true;
+}
+
+/** Contiguous assistant messages count as one model turn. */
+export function countChatTurns(messages, start) {
+  if (!Array.isArray(messages)) return 0;
+  var count = 0;
+  var wasModel = false;
+  for (var i = typeof start === 'number' ? start : 0; i < messages.length; i++) {
+    var isModel = chatModel(messages[i]);
+    if (isModel && !wasModel) count++;
+    wasModel = isModel;
+  }
+  return count;
 }
 
 function isCheckpoint(item) {
@@ -349,6 +432,103 @@ export function foldResponsesInput(input, rawOptions) {
   };
 }
 
+function chatCheckpoint(messages, extractProtected) {
+  var records = [];
+  var extracted = [];
+  for (var i = 0; i < messages.length; i++) {
+    if (extractProtected && chatProtected(messages[i])) {
+      extracted.push(messages[i]);
+      continue;
+    }
+    records.push(JSON.stringify({ index: i, message: messages[i] }));
+  }
+  return {
+    message: { role: 'user', content: CHECKPOINT_HEADER + records.join('\n') + CHECKPOINT_FOOTER },
+    extracted: extracted,
+  };
+}
+
+/**
+ * Fold a complete Chat Completions messages prefix, leaving a tool-pair-safe recent tail.
+ * Leading system/developer messages stay an untouched prefix. A later system/developer
+ * instruction stays a hard barrier when enough model turns follow it; otherwise older
+ * history folds across it and the instruction stays a top-level message after the checkpoint.
+ * Unknown roles, malformed tool calls or orphan tool results make the request ineligible to fold.
+ */
+export function foldChatMessages(messages, rawOptions) {
+  if (!Array.isArray(messages)) return null;
+  var options = normalizeConfig(rawOptions);
+  var baseStart = 0;
+  for (var i = 0; i < messages.length; i++) {
+    if (isChatCheckpoint(messages[i])) baseStart = i + 1;
+  }
+  var prefixEnd = 0;
+  while (prefixEnd < messages.length && chatProtected(messages[prefixEnd])) prefixEnd++;
+  if (prefixEnd > baseStart) baseStart = prefixEnd;
+  var priorCheckpoints = 0;
+  for (i = 0; i < baseStart; i++) {
+    if (isChatCheckpoint(messages[i])) priorCheckpoints++;
+  }
+  var before = countChatTurns(messages, baseStart);
+  if (before < options.triggerTurns) return null;
+
+  var lastProtected = baseStart - 1;
+  for (i = baseStart; i < messages.length; i++) {
+    if (chatProtected(messages[i])) lastProtected = i;
+  }
+  var legacyStart = lastProtected + 1;
+  var extractProtected = lastProtected >= baseStart && countChatTurns(messages, legacyStart) < options.triggerTurns;
+  var foldStart = extractProtected ? baseStart : legacyStart;
+  var beforeFold = extractProtected ? before : countChatTurns(messages, foldStart);
+
+  var pending = Object.create(null);
+  var seen = Object.create(null);
+  var pendingCount = 0;
+  var safe = [];
+  var flags = [];
+  for (i = foldStart; i < messages.length; i++) {
+    var item = messages[i];
+    if (!validChatMessage(item)) return null;
+    safe[i] = pendingCount === 0;
+    flags[i] = chatModel(item);
+    if (chatModel(item) && Array.isArray(item.tool_calls)) {
+      for (var t = 0; t < item.tool_calls.length; t++) {
+        var call = item.tool_calls[t];
+        if (own(seen, call.id)) return null;
+        seen[call.id] = true;
+        pending[call.id] = true;
+        pendingCount++;
+      }
+    } else if (item.role === 'tool') {
+      if (!own(pending, item.tool_call_id)) return null;
+      delete pending[item.tool_call_id];
+      pendingCount--;
+    }
+  }
+  var suffixTurns = [];
+  suffixTurns[messages.length] = 0;
+  for (i = messages.length - 1; i >= foldStart; i--) {
+    suffixTurns[i] = suffixTurns[i + 1] + (flags[i] && !flags[i + 1] ? 1 : 0);
+  }
+  var cut = foldStart;
+  while (cut < messages.length && suffixTurns[cut] > options.maxRetainedTurns) cut++;
+  // Move back to a safe edge rather than orphaning a tool result or dividing one
+  // contiguous assistant response. This may retain a few extra complete tool turns.
+  while (cut > foldStart && (!safe[cut] || (flags[cut - 1] && flags[cut]))) cut--;
+  if (cut <= foldStart || cut >= messages.length || suffixTurns[cut] >= options.triggerTurns) return null;
+  var folded = messages.slice(foldStart, cut);
+  if (countChatTurns(folded) === 0) return null;
+  var replacement = chatCheckpoint(folded, extractProtected);
+  return {
+    messages: messages.slice(0, foldStart).concat([replacement.message], replacement.extracted, messages.slice(cut)),
+    beforeTurns: beforeFold,
+    afterTurns: suffixTurns[cut],
+    retainedTurns: suffixTurns[cut],
+    foldedItems: cut - foldStart,
+    epoch: priorCheckpoints + 1,
+  };
+}
+
 function cacheIdentity(key, epoch) {
   // A deterministic, bounded cache label. This is not a security primitive.
   var a = 2166136261;
@@ -528,34 +708,131 @@ function redactBody(body, options) {
   return { body: next, changed: changed };
 }
 
+function redactChatBlocks(blocks, redactText) {
+  var changed = false;
+  var out = blocks.map(function (part) {
+    if (!object(part) || !own(CHAT_TEXT_BLOCKS, part.type)) return part;
+    var key = CHAT_TEXT_BLOCKS[part.type];
+    var orig = part[key];
+    if (typeof orig !== 'string') return part;
+    var next = redactText(orig);
+    if (next === orig) return part;
+    changed = true;
+    var copy = clone(part);
+    copy[key] = next;
+    return copy;
+  });
+  return changed ? out : blocks;
+}
+
+function redactChatMessage(item, redactText) {
+  if (!object(item)) return item;
+  var copy = null;
+  var ensure = function () {
+    if (!copy) copy = clone(item);
+    return copy;
+  };
+  if (typeof item.content === 'string') {
+    var nextContent = redactText(item.content);
+    if (nextContent !== item.content) ensure().content = nextContent;
+  } else if (Array.isArray(item.content)) {
+    var nextBlocks = redactChatBlocks(item.content, redactText);
+    if (nextBlocks !== item.content) ensure().content = nextBlocks;
+  }
+  if (Array.isArray(item.tool_calls)) {
+    var callsChanged = false;
+    var nextCalls = item.tool_calls.map(function (call) {
+      if (!object(call) || !object(call.function) || typeof call.function.arguments !== 'string') return call;
+      var nextArgs = redactText(call.function.arguments);
+      if (nextArgs === call.function.arguments) return call;
+      callsChanged = true;
+      var fnCopy = clone(call.function);
+      fnCopy.arguments = nextArgs;
+      var callCopy = clone(call);
+      callCopy.function = fnCopy;
+      return callCopy;
+    });
+    if (callsChanged) ensure().tool_calls = nextCalls;
+  }
+  if (typeof item.reasoning_content === 'string') {
+    var nextReasoning = redactText(item.reasoning_content);
+    if (nextReasoning !== item.reasoning_content) ensure().reasoning_content = nextReasoning;
+  }
+  if (typeof item.reasoning === 'string') {
+    var nextReasoningText = redactText(item.reasoning);
+    if (nextReasoningText !== item.reasoning) ensure().reasoning = nextReasoningText;
+  }
+  if (typeof item.refusal === 'string') {
+    var nextRefusal = redactText(item.refusal);
+    if (nextRefusal !== item.refusal) ensure().refusal = nextRefusal;
+  }
+  return copy || item;
+}
+
+function redactChatBody(body, options) {
+  var redactText = buildRedactor(options);
+  if (!redactText || !Array.isArray(body.messages)) return { body: body, changed: false };
+  var changed = false;
+  var nextMessages = body.messages.map(function (item) {
+    var updated = redactChatMessage(item, redactText);
+    if (updated !== item) changed = true;
+    return updated;
+  });
+  if (!changed) return { body: body, changed: false };
+  var next = clone(body);
+  next.messages = nextMessages;
+  return { body: next, changed: true };
+}
+
+function responsesOnProvider(body, options) {
+  if (!Array.isArray(body.input)) return undefined;
+  var redacted = redactBody(body, options);
+  var workingBody = redacted.body;
+  var folded = foldResponsesInput(workingBody.input, options);
+  if (!folded) {
+    var stripIds = options.stripContinuationFields && (own(workingBody, 'previous_response_id') || own(workingBody, 'conversation'));
+    if (!redacted.changed && !stripIds) return undefined;
+    var resultOnly = redacted.changed ? workingBody : clone(workingBody);
+    if (stripIds) {
+      delete resultOnly.previous_response_id;
+      delete resultOnly.conversation;
+    }
+    return resultOnly;
+  }
+  var result = redacted.changed ? workingBody : clone(workingBody);
+  result.input = folded.input;
+  delete result.previous_response_id;
+  delete result.conversation;
+  if (options.rotatePromptCacheKey && typeof workingBody.prompt_cache_key === 'string') {
+    result.prompt_cache_key = cacheIdentity(workingBody.prompt_cache_key, folded.epoch);
+  }
+  return result;
+}
+
+function chatOnProvider(body, options) {
+  if (!Array.isArray(body.messages)) return undefined;
+  var redacted = redactChatBody(body, options);
+  var workingBody = redacted.body;
+  var folded = foldChatMessages(workingBody.messages, options);
+  if (!folded) return redacted.changed ? workingBody : undefined;
+  var result = redacted.changed ? workingBody : clone(workingBody);
+  result.messages = folded.messages;
+  if (options.rotatePromptCacheKey && typeof workingBody.prompt_cache_key === 'string') {
+    result.prompt_cache_key = cacheIdentity(workingBody.prompt_cache_key, folded.epoch);
+  }
+  return result;
+}
+
 /** Magpie onProvider: return undefined to keep the original outbound body. */
 export function onProvider(body, ctx) {
   try {
     var options = normalizeConfig(ctx && ctx.options);
-    if (!options.enabled || !object(ctx) || ctx.protocol !== 'responses') return undefined;
-    if (!object(ctx.provider) || options.providerIds.indexOf(ctx.provider.id) === -1) return undefined;
-    if (!object(body) || !Array.isArray(body.input)) return undefined;
-    var redacted = redactBody(body, options);
-    var workingBody = redacted.body;
-    var folded = foldResponsesInput(workingBody.input, options);
-    if (!folded) {
-      var stripIds = options.stripContinuationFields && (own(workingBody, 'previous_response_id') || own(workingBody, 'conversation'));
-      if (!redacted.changed && !stripIds) return undefined;
-      var resultOnly = redacted.changed ? workingBody : clone(workingBody);
-      if (stripIds) {
-        delete resultOnly.previous_response_id;
-        delete resultOnly.conversation;
-      }
-      return resultOnly;
-    }
-    var result = redacted.changed ? workingBody : clone(workingBody);
-    result.input = folded.input;
-    delete result.previous_response_id;
-    delete result.conversation;
-    if (options.rotatePromptCacheKey && typeof workingBody.prompt_cache_key === 'string') {
-      result.prompt_cache_key = cacheIdentity(workingBody.prompt_cache_key, folded.epoch);
-    }
-    return result;
+    if (!options.enabled || !object(ctx) || !object(ctx.provider)) return undefined;
+    if (options.providerIds.indexOf(ctx.provider.id) === -1) return undefined;
+    if (!object(body)) return undefined;
+    if (ctx.protocol === 'responses') return responsesOnProvider(body, options);
+    if (ctx.protocol === 'chat') return chatOnProvider(body, options);
+    return undefined;
   } catch (error) {
     return undefined;
   }

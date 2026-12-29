@@ -453,3 +453,55 @@ test('does not retry sensitive-content 400 and records category as sensitive_blo
     assert.equal(health.recentEvents[0].category, 'sensitive_blocked')
   } finally { await f.dispose() }
 })
+
+test('proxies OpenAI and Gemini model lists with an allowed Gemini client User-Agent', async () => {
+  const seen = []
+  const upstream = http.createServer((req, res) => {
+    seen.push({ url: req.url, headers: req.headers })
+    if (req.url.startsWith('/v1/models')) response(res, 200, { data: [{ id: 'gpt-6.3-astra', object: 'model' }] })
+    else response(res, 200, { models: [{ displayName: 'gemini-4-neon-high', name: 'models/gemini-4-neon-high' }] })
+  })
+  const dir = await mkdtemp(join(tmpdir(), 'pirten-relay-models-'))
+  const upstreamPort = await listen(upstream)
+  const relay = createRelay({
+    upstreamBase: `http://127.0.0.1:${upstreamPort}/v1`,
+    geminiBase: `http://127.0.0.1:${upstreamPort}/v1beta`,
+    stateFile: join(dir, 'state.json'),
+    port: 0,
+  })
+  const address = await relay.start()
+  const base = `http://127.0.0.1:${address.port}`
+  try {
+    const openai = await fetch(base + '/v1/models', { headers: { authorization: 'Bearer openai-key' } })
+    assert.equal(openai.status, 200)
+    assert.equal((await openai.json()).data[0].id, 'gpt-6.3-astra')
+    assert.equal(seen[0].url, '/v1/models')
+    assert.equal(seen[0].headers.authorization, 'Bearer openai-key')
+
+    assert.equal((await fetch(base + '/v1/models')).status, 401)
+
+    const gemini = await fetch(base + '/v1beta/models?pageSize=1000', {
+      headers: { 'x-goog-api-key': 'gemini-key', 'user-agent': 'magpie/0.1.7926' },
+    })
+    assert.equal(gemini.status, 200)
+    assert.equal((await gemini.json()).models[0].name, 'models/gemini-4-neon-high')
+    assert.equal(seen[1].url, '/v1beta/models?pageSize=1000')
+    assert.equal(seen[1].headers['x-goog-api-key'], 'gemini-key')
+    assert.match(seen[1].headers['user-agent'], /^opencode\//)
+
+    const allowed = await fetch(base + '/v1beta/models', {
+      headers: { 'x-goog-api-key': 'gemini-key', 'user-agent': 'GeminiCLI/0.1.0' },
+    })
+    assert.equal(allowed.status, 200)
+    assert.equal(seen[2].headers['user-agent'], 'GeminiCLI/0.1.0')
+
+    const browser = await fetch(base + '/v1beta/models', {
+      headers: { 'x-goog-api-key': 'gemini-key', origin: 'https://page.invalid' },
+    })
+    assert.equal(browser.status, 403)
+  } finally {
+    await relay.close()
+    await close(upstream)
+    await rm(dir, { recursive: true, force: true })
+  }
+})

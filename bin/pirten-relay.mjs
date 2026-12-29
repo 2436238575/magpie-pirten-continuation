@@ -12,7 +12,8 @@ function usage() {
   pirten-relay --help
 
 Start options:
-  --upstream <url>          Upstream base URL (env PIRTEN_UPSTREAM_BASE, default https://free.pirten.com/v1)
+  --upstream <url>          Upstream Responses base URL (env PIRTEN_UPSTREAM_BASE, default https://free.pirten.com/v1)
+  --gemini-base <url>       Upstream Gemini base URL for model lists (env PIRTEN_GEMINI_BASE, default https://api.pirten.com/v1beta)
   --port <n>                Loopback port to listen on (env PIRTEN_RELAY_PORT, default 18886)
   --rotate-every <n>        Rotate session alias before request N+1 (env PIRTEN_ROTATE_EVERY, default 90)
   --state <path>            Session state JSON path (env PIRTEN_STATE_FILE)
@@ -71,10 +72,11 @@ async function runStatus(args) {
 
 async function runStart(args) {
   const flags = parseFlags(args, new Set([
-    '--upstream', '--port', '--rotate-every', '--state', '--vision',
+    '--upstream', '--gemini-base', '--port', '--rotate-every', '--state', '--vision',
     '--timeout-ms', '--max-body-bytes', '--max-image-bytes', '--max-media-bytes', '--media-cache-dir', '--magpie-bin', '--ocr-cache-dir',
   ]))
   const upstreamBase = flags['--upstream'] ?? nonemptyEnv('PIRTEN_UPSTREAM_BASE') ?? 'https://free.pirten.com/v1'
+  const geminiBase = flags['--gemini-base'] ?? nonemptyEnv('PIRTEN_GEMINI_BASE') ?? 'https://api.pirten.com/v1beta'
   const port = parseIntFlag('--port', String(flags['--port'] ?? nonemptyEnv('PIRTEN_RELAY_PORT') ?? '18886'), 1, 65535)
   const rotateEvery = parseIntFlag('--rotate-every', String(flags['--rotate-every'] ?? nonemptyEnv('PIRTEN_ROTATE_EVERY') ?? '90'), 1, 99)
   const visionMode = flags['--vision'] ?? nonemptyEnv('PIRTEN_VISION_MODE') ?? 'cache'
@@ -83,6 +85,7 @@ async function runStart(args) {
   }
   const relayOptions = {
     upstreamBase,
+    geminiBase,
     port,
     rotateEvery,
   }
