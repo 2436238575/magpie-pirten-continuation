@@ -537,3 +537,69 @@ test('default rotateEvery is 0 and keeps session headers unchanged', async () =>
     assert.equal(Object.values(state.sessions)[0].count, 3)
   } finally { await f.dispose() }
 })
+
+test('separates OpenCode subagent sessions by x-opencode-session-id and strips parent headers', async () => {
+  const seen = []
+  const root = 'ses_d32a3dca6ffe73DmIPrFntvQy8'
+  const child1 = 'ses_d329c337bfferniit4q9zcHIOr'
+  const child2 = 'ses_d329afc9bffezU6IcQQJZ53116'
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      seen.push({ headers: req.headers, body: JSON.parse(raw) })
+      response(res, 200, { ok: true })
+    })
+  })
+  const send = (session, extraHeaders = {}) => fetch(f.base + '/v1/responses', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer test',
+      'content-type': 'application/json',
+      'x-opencode-session-id': session,
+      'x-opencode-parent-session-id': root,
+      'x-parent-session-id': root,
+      'x-session-affinity': root,
+      'x-session-id': root,
+      'x-opencode-session': root,
+      ...extraHeaders,
+    },
+    body: JSON.stringify({ model: 'gpt-6.3-astra', prompt_cache_key: root, input: [{ role: 'user', content: 'hi' }] }),
+  })
+  try {
+    for (const session of [child1, child2, child1]) assert.equal((await send(session)).status, 200)
+    // Magpie only passes the headers listed in provider passHeaders, so the
+    // real child request reaches the relay with only the OpenCode ids.
+    assert.equal((await send(child2, {
+      'x-opencode-parent-session-id': '',
+      'x-parent-session-id': '',
+      'x-session-affinity': '',
+      'x-session-id': '',
+      'x-opencode-session': '',
+    })).status, 200)
+
+    assert.equal(seen.length, 4)
+    const aliases = seen.map(item => item.headers['session_id'])
+    assert.notEqual(aliases[0], aliases[1], 'two sibling subagents must not share one upstream session')
+    assert.equal(aliases[0], aliases[2], 'one subagent keeps its own session across turns')
+    assert.equal(aliases[1], aliases[3], 'the child id alone is enough to keep the session')
+    assert.equal(new Set(aliases).size, 2)
+    assert.equal(seen.some(item => JSON.stringify(item).includes(root)), false, 'the parent id must not leak upstream')
+
+    for (const item of seen) {
+      const alias = item.headers['session_id']
+      assert.equal(item.headers['x-session-id'], alias)
+      assert.equal(item.headers['x-opencode-session-id'], alias)
+      assert.equal(item.headers['x-opencode-session'], alias)
+      assert.equal(item.headers['x-session-affinity'], alias)
+      assert.equal(item.headers['x-opencode-parent-session-id'], undefined)
+      assert.equal(item.headers['x-parent-session-id'], undefined)
+      assert.equal(item.body.prompt_cache_key, alias)
+    }
+
+    const state = JSON.parse(await readFile(f.relay.stateFile, 'utf8'))
+    assert.equal(Object.keys(state.sessions).length, 2)
+    assert.deepEqual(Object.values(state.sessions).map(row => row.count).sort(), [2, 2])
+  } finally { await f.dispose() }
+})

@@ -38,7 +38,8 @@
   - `GET /v1/models` / `GET /v1/models/:id` 白名单透传上游 Responses 模型列表/条目（保留 query 与 `Authorization`，拒绝路径遍历，不计入会话轮次也不触发媒体处理）；`GET /v1beta/models` 代理到 Gemini 上游（默认 `https://api.pirten.com/v1beta`，可用 `geminiBase` / `--gemini-base` 配置），非 OpenCode / Gemini CLI 请求时把 User-Agent 设为 `opencode/1.19.6`，并给 `models/xxx` 行补上无前缀 `id`，让 Magpie 的 `models.url` 能通过客户端校验并解析出 `gemini-4-neon-high`。
   - 拒绝带 `Origin` 的浏览器来源请求（403）和缺少认证的请求（401；`/v1/responses` 需要 `Authorization`，模型列表接受 `Authorization` 或 `x-goog-api-key`）；遇到非空 `previous_response_id` / `conversation` 默认返回 409（拒绝静默丢弃）。
   - 持久化文件 `~/.config/magpie/pirten-continuation/sessions.json`（目录 `0700` / 文件 `0600`，原子写 + 带 `O_EXCL` 互斥保护的 PID 死锁回收，会话条目上限 `1024`），仅保存原会话标识的 SHA-256、随机 UUID `alias` 与计数；损坏 JSON 启动失败且不覆盖原文件。
-  - 默认 `rotateEvery: 0`（关闭主动轮换，只记录会话计数供 80 轮收尾提醒；显式设为 `1..99` 才启用轮换）；启用时轮换 `session_id` / `session-id` / `x-session-id` / `x-session-affinity`、`thread_id` / `thread-id` / `x-thread-id`、`conversation_id` / `conversation-id` / `x-conversation-id`、`x-codex-window-id`（保留 `:suffix`）、`x-codex-turn-metadata` 与 `body.client_metadata` 中的会话/线程/窗口/轮次标识（保留 `installation_id`）、`body.metadata` 中与原会话一致的标识、`prompt_cache_key`，以及与原会话 ID 相同的 `x-client-request-id`。
+  - 默认 `rotateEvery: 0`（关闭主动轮换，只记录会话计数供 80 轮收尾提醒；显式设为 `1..99` 才启用轮换）；启用时轮换 `session_id` / `session-id` / `x-session-id` / `x-session-affinity`、`thread_id` / `thread-id` / `x-thread-id`、`conversation_id` / `conversation-id` / `x-conversation-id`、`x-opencode-session-id` / `x-opencode-session`、`x-codex-window-id`（保留 `:suffix`）、`x-codex-turn-metadata` 与 `body.client_metadata` 中的会话/线程/窗口/轮次标识（保留 `installation_id`）、`body.metadata` 中与原会话一致的标识、`prompt_cache_key`，以及与原会话 ID 相同的 `x-client-request-id`。
+  - OpenCode 2 的子agent会把自己的会话 ID 放在 `x-opencode-session-id`，但把父会话 ID 同时写进 `x-opencode-session` / `x-session-affinity` / `x-session-id` 与 `prompt_cache_key`；中继优先按 `x-opencode-session-id` 计算会话，发往上游前删除 `x-opencode-parent-session-id` / `x-parent-session-id` 并把其余会话载体统一改写为该子会话的 `alias`，避免多个并行子agent被上游合并成同一个会话。Magpie 自定义供应商默认不转发客户端会话头，需要在 `providers.json` 的 `pirten` 中配置 `passHeaders` 才会把 `x-opencode-session-id` 传到中继（见下文 OpenCode 子agent会话隔离）。
   - 仅当 HTTP 400 的 JSON `error.message`（或非 JSON 原文）匹配精准中文会话上限（`本会话累计调用已达 100 次上限`、`当前会话已达 100 轮上限`、`当前会话上下文已接近 250K 上限`）且尚未向客户端发送响应头时，换新 `alias` 重试一次（并发同批请求共用已轮换的新 `alias`，避免双倍轮换）。其他 400 / 403 / 429 一律原样透传不重试。若上游按单次请求体本身强校验 250K 上限而非会话状态锁定，则仅靠轮换别名无法通过，需另行精简或新开会话。
 - [lib/media.mjs](lib/media.mjs)（供 `pirten-relay` 可选调用的 `message` 媒体预处理）：
   - **仅改写 `message` 项**（`user` 与 checkpoint 附件），**保留 `custom_tool_call_output.output` 中的媒体块原样不变**，避免破坏模型主动调用 `view_image` 读图。
@@ -147,6 +148,19 @@ magpie model context pirten-2/gemini-4-neon-high 200000
 
 OpenCode 默认通过 Chat Completions 调用 Magpie；仅在显式 `foldEnabled: true` 时中间件才会按 Chat `messages` 折叠 `pirten-2` 的长历史（保持 `tool_calls` / `tool` 结果配对），默认关闭并建议在 80 轮左右收尾新开会话。中继的 `/v1/models` 与 `/v1/models/:id` 同时为 `pirten` 的定时模型列表抓取提供上游代理，消除 404 日志。修改模型列表或上下文后请重启 OpenCode（或新建会话）；已经撞过 250K 上限或出现 `invalid_vault_reference` 的旧会话建议直接新开。
 
+### 7. OpenCode 子agent会话隔离（`pirten` Responses 渠道）
+
+OpenCode 2 的子agent请求头中：`x-opencode-session-id` 是子会话自己的 ID，而 `x-opencode-session` / `x-session-affinity` / `x-session-id` 以及 `prompt_cache_key` 都指向父会话（root）。Magpie 的自定义供应商默认不会把客户端的任意请求头转发给上游，因此中继只能从 `prompt_cache_key` 看到父会话 ID，多个并行子agent就会共用同一个 `alias`、在 Pirten 侧被合并成一个会话。让 `pirten` 供应商把 `x-opencode-session-id` 传给中继即可分开计数（中继修改见 `lib/relay.mjs`，需将插件更新到包含该修改的版本）：
+
+```json
+{
+  "id": "pirten",
+  "passHeaders": ["x-opencode-session-id"]
+}
+```
+
+把该字段合并进 `~/.config/magpie/providers.json` 的 `pirten` 条目（Magpie CLI 的 `provider set` 暂不支持 `passHeaders`，需直接编辑 JSON；保留已有字段），保存后 Magpie 会按文件变化重新读取。之后每个子agent会各自维护独立的 100 次计数、250K 上下文与缓存 alias，不再与主会话或兄弟子agent合并。
+
 ## 参数参考
 
 ### 中间件选项（`ctx.options`）
@@ -188,7 +202,7 @@ OpenCode 默认通过 Chat Completions 调用 Magpie；仅在显式 `foldEnabled
 
 - **100 轮 / 100 次上限与 `invalid_vault_reference`**：来自上游与本机实测，折叠/裁切历史并轮换会话标识无法绕过上游上限，开启 `foldEnabled` 后可能在接近轮次上限时触发 `400 历史上下文引用无效`；请在 `warnTurns`（80 轮）前收尾新开会话，保持默认折叠关闭。
 - **出站脱敏覆盖范围**：脱敏只改写请求体文本字段，无法拦截上游模型在回复或工具调用中生成的凭据字面量；请在项目规范/提示词中避免伪凭据示例。
-- 会话轮换会影响上游基于会话标识的 prompt cache 命中率与亲和性。
+- 会话轮换会影响上游基于会话标识的 prompt cache 命中率与亲和性；OpenCode 子agent若未配置 `passHeaders: ["x-opencode-session-id"]`，会按父会话 `prompt_cache_key` 合并成一个上游会话，既可能只被 Pirten 计为一轮，也会共用 100 次/250K 配额。
 - 中继依赖客户端重发完整 `input`；若上游请求仍携带 `previous_response_id` 或 `conversation`，中继会返回 409。
 - `ocr` 模式只能提取图像中的文字，无法替代真正的视觉理解；需要理解图表/布局/物体时应配置非 `pirten/*` 的 Magpie `vision` 模型。
 - `input_file` 与 `input_audio` 不会被转写；`http(s)` 图片 URL 与 `file_id` 不会由中继代为拉取。
