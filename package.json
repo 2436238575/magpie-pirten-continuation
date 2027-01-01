@@ -1,6 +1,6 @@
 {
   "name": "magpie-pirten-continuation",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Magpie gateway middleware, managed loopback relay, model list proxy, and monitoring page for continuing Pirten Responses and Gemini (OpenCode) conversations.",
   "type": "module",
   "license": "MIT",

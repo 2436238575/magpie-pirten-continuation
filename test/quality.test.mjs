@@ -53,34 +53,80 @@ test('normalizeQualityPayload strips tokens, merges duplicate rows and keeps saf
     retract_hint: 'secret hint',
   }
   const normalized = normalizeQualityPayload({
+    access_notice: { code: 'tools_required', at: 1700000000, hint: '启用工具定义' },
+    quota: { status: '额度状态 · 近期无 429 记录', extra: 'ok' },
+    personal_4q: { status: 'not_evaluated' },
+    reason_counts: [{ code: 'few_user_turns', label: '提问不足', hint: '至少 2 轮', count: 3 }],
     summary: {
       passed: 50,
       failed: 8,
       judged: 58,
       in_progress: 1,
       pass_rate_pct: 86.2,
+      real_passed: 34,
+      short_exempt: 3,
+      concurrency: 8,
       min_user_turns: 2,
       min_assistant_turns: 15,
       max_assistant_turns: 100,
       max_session_calls: 100,
       export_cooling_hours: 24,
+      policy_help: [{ Title: '高通过率守则', Text: '至少 15 轮助手回复' }],
+      quality_tier: {
+        compute: 'balanced',
+        overflow: true,
+        tier: 'B',
+        active: true,
+        pass_rate_pct: 84,
+        judged: 50,
+        passed: 42,
+        concurrency: 8,
+        base_usd: 600,
+        spent_in_window: 8.29,
+        step_usd: 300,
+        pretrigger_at_80pct: 240,
+        grace_buffer_usd: 80,
+        grace_remaining_usd: 80,
+        review_state: 'idle',
+        entitlements: ['standard', 'appeal'],
+      },
+      dollar_v1: {
+        mode: 'shadow',
+        ready: false,
+        window_nano: { G: 177050457100, D: 294582296600 },
+        as_of_us: 1798815107690883,
+        previous: 8,
+        proposed: 1,
+        diff: 'down',
+        remaining_nano: 0,
+      },
       unrelated_secret: 'hidden',
     },
     recent: [row],
     retractable: [row, { ...row, verdict: 'pass', user_turns: 2, assistant_turns: 32, recorded_at: '2027-01-01T14:18:00Z' }],
   })
   assert.equal(normalized.rows.length, 2)
+  assert.equal(normalized.recent.length, 1)
+  assert.equal(normalized.retractable.length, 2)
   assert.equal(normalized.rows[0].recordedAt, '2027-01-01T14:18:00Z')
   assert.equal(normalized.rows[1].reasonLabel, '您的有效提问轮数不足')
   assert.equal(normalized.rows[1].currentContext.user, 1)
+  assert.equal(normalized.rows[1].canRetract, false)
+  assert.equal(normalized.rows[1].retractHint, 'secret hint')
+  assert.equal(normalized.accessNotice.hint, '启用工具定义')
+  assert.equal(normalized.quota.status, '额度状态 · 近期无 429 记录')
+  assert.equal(normalized.personal4q.status, 'not_evaluated')
+  assert.equal(normalized.reasonCounts[0].count, 3)
+  assert.equal(normalized.summary.policyHelp[0].title, '高通过率守则')
+  assert.equal(normalized.summary.qualityTier.tier, 'B')
+  assert.equal(normalized.summary.qualityTier.spentInWindow, 8.29)
+  assert.equal(normalized.summary.dollarV1.mode, 'shadow')
+  assert.equal(normalized.summary.minUserTurns, 2)
+  assert.equal(normalized.summary.exportCoolingHours, 24)
   const serialized = JSON.stringify(normalized)
   assert.equal(serialized.includes('retract_token'), false)
   assert.equal(serialized.includes('super-secret-retract-token'), false)
   assert.equal(serialized.includes('unrelated_secret'), false)
-  assert.equal(normalized.summary.passed, 50)
-  assert.equal(normalized.summary.passRatePct, 86.2)
-  assert.equal(normalized.summary.minUserTurns, 2)
-  assert.equal(normalized.summary.exportCoolingHours, 24)
 })
 
 test('fetchPirtenQuality sends bearer auth from memory and reports expired and rate-limited states', async () => {

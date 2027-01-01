@@ -48,6 +48,43 @@
     </article>
   </section>
 
+  <section class="card" id="qualityCard">
+    <div class="card-head">
+      <h2>Pirten 账号与判卷概览</h2>
+      <span class="meta" id="accountQualityMeta">正在读取只读判卷接口…</span>
+    </div>
+    <div class="quality-status" id="qualityStatus" hidden></div>
+    <div class="kv-grid quality-grid" id="qualitySummaryGrid"></div>
+    <div class="quality-sub">
+      <h3>未通过原因分布</h3>
+      <div class="reason-list" id="qualityReasons"></div>
+    </div>
+    <div class="quality-sub">
+      <h3>政策说明</h3>
+      <div id="qualityPolicyHelp"></div>
+    </div>
+    <div class="quality-sub">
+      <h3>判卷明细（接口返回全部）</h3>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>录制时间</th>
+              <th>结果</th>
+              <th>采用状态</th>
+              <th>轮数</th>
+              <th>当前上下文</th>
+              <th>原因</th>
+              <th>冷静期截止</th>
+            </tr>
+          </thead>
+          <tbody id="qualityRowsBody"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="qualityRowsEmpty" hidden>接口未返回判卷明细</p>
+    </div>
+  </section>
+
   <section class="card">
     <div class="card-head">
       <h2>中继会话计数</h2>

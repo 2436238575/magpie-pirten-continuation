@@ -94,8 +94,9 @@ async function startMonitorService(rawOptions = {}) {
   let relayReused = false
   let timer = null
   let qualityTimer = null
+  const emptyQualityFields = { rows: [], recent: [], retractable: [], summary: null, accessNotice: null, quota: null, personal4q: null, reasonCounts: [] }
   let qualityInFlight = false
-  let qualityState = { status: 'unconfigured', message: '未配置只读判卷令牌', fetchedAt: '', rows: [], summary: null }
+  let qualityState = { status: 'unconfigured', message: '未配置只读判卷令牌', fetchedAt: '', ...emptyQualityFields }
   let lastRemoteStatus = null
   let writePending = false
 
@@ -126,22 +127,22 @@ async function startMonitorService(rawOptions = {}) {
     try {
       const loaded = loadQualityToken({ tokenFile: config.qualityTokenFile })
       if (!loaded) {
-        qualityState = { status: 'unconfigured', message: '未配置只读判卷令牌', fetchedAt: '', rows: [], summary: null }
+        qualityState = { status: 'unconfigured', message: '未配置只读判卷令牌', fetchedAt: '', ...emptyQualityFields }
       } else if (loaded.expiresAt && loaded.expiresAt <= Date.now()) {
-        qualityState = { status: 'expired', message: '判卷登录令牌已过期，请在浏览器重新登录并更新 quality-token', fetchedAt: '', rows: [], summary: null }
+        qualityState = { status: 'expired', message: '判卷登录令牌已过期，请在浏览器重新登录并更新 quality-token', fetchedAt: '', ...emptyQualityFields }
       } else {
         const result = await fetchPirtenQuality({
           token: loaded.token,
           userAgent: loaded.userAgent,
           baseUrl: config.qualityApiBase,
         })
-        const keepRows = result.status !== 'ok' && result.status !== 'expired' && result.status !== 'unconfigured'
-        qualityState = {
-          status: result.status,
-          message: result.message,
-          fetchedAt: result.status === 'ok' ? new Date().toISOString() : (keepRows ? qualityState.fetchedAt : ''),
-          rows: result.status === 'ok' ? result.rows : (keepRows ? qualityState.rows : []),
-          summary: result.status === 'ok' ? result.summary : (keepRows ? qualityState.summary : null),
+        const { status, message, ...fields } = result
+        if (status === 'ok') {
+          qualityState = { status: 'ok', message: '', fetchedAt: new Date().toISOString(), ...fields }
+        } else if (status === 'error' || status === 'rate_limited') {
+          qualityState = { ...qualityState, status, message }
+        } else {
+          qualityState = { status, message, fetchedAt: '', ...emptyQualityFields }
         }
       }
       flushSnapshot()

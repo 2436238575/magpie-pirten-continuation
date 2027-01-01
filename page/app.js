@@ -30,6 +30,170 @@
     return `${n} B`;
   }
 
+  function fmtUsd(n) {
+    if (typeof n !== 'number' || !Number.isFinite(n)) return '—';
+    return n.toFixed(2);
+  }
+
+  function fmtUnixSeconds(seconds) {
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '—';
+    return fmtTime(new Date(seconds * 1000).toISOString());
+  }
+
+  function qualityVerdictText(row) {
+    if (!row) return '—';
+    if (row.retracted) return '已撤回';
+    if (row.verdict === 'pass') return '合格';
+    if (row.verdict === 'fail') return '未通过';
+    if (row.verdict === 'pending') return '判定中';
+    if (row.verdict === 'covered') return '不计入判定';
+    return row.verdict || '未知';
+  }
+
+  function qualityVerdictClass(row) {
+    if (!row) return 'muted';
+    if (row.retracted) return 'err';
+    if (row.verdict === 'pass') return 'ok';
+    if (row.verdict === 'fail') return 'err';
+    if (row.verdict === 'pending') return 'warn';
+    return 'muted';
+  }
+
+  function personal4qText(status) {
+    if (!status) return '—';
+    if (status === 'not_evaluated') return '暂未纳入评估';
+    return status;
+  }
+
+  function scalarObjectText(obj) {
+    if (!obj || typeof obj !== 'object') return '—';
+    const parts = Object.entries(obj)
+      .filter(([, value]) => value !== '' && value !== null && value !== undefined)
+      .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : String(value)}`);
+    return parts.length ? parts.join(' · ') : '—';
+  }
+
+  function renderQuality(quality, sessions, fmtTime, el) {
+    const card = $('qualityCard');
+    if (!card) return;
+    const status = quality.status || 'unconfigured';
+    const meta = $('accountQualityMeta');
+    if (status === 'ok') {
+      meta.textContent = `接口正常 · 更新于 ${fmtTime(quality.fetchedAt)} · 明细 ${quality.recent?.length ?? 0}/${quality.retractable?.length ?? 0} 条（合并 ${quality.rows?.length ?? 0}）· 匹配会话 ${quality.matched ?? 0}`;
+    } else if (status === 'unconfigured') {
+      meta.textContent = '未配置只读判卷令牌（quality-token）';
+    } else if (status === 'expired') {
+      meta.textContent = '登录已失效，请更新 quality-token';
+    } else {
+      meta.textContent = quality.message || `接口状态：${status}`;
+    }
+
+    const summary = quality.summary || {};
+    const tier = summary.qualityTier || null;
+    const dollar = summary.dollarV1 || null;
+    const statusBox = $('qualityStatus');
+    statusBox.textContent = '';
+    const statusLines = [];
+    if (quality.accessNotice && quality.accessNotice.hint) {
+      statusLines.push(`最近接入提醒（${quality.accessNotice.code || 'notice'} @ ${fmtUnixSeconds(quality.accessNotice.at)}）：${quality.accessNotice.hint}`);
+    }
+    if (quality.quota) statusLines.push(`额度状态：${scalarObjectText(quality.quota)}`);
+    if (quality.personal4q) statusLines.push(`个人 4Q：${personal4qText(quality.personal4q.status) || scalarObjectText(quality.personal4q)}`);
+    if (summary.suspendWarning) statusLines.push(`停权提示：${summary.suspendWarning}`);
+    if (summary.nextUpgradeNeed) statusLines.push(`升档提示：${summary.nextUpgradeNeed}`);
+    for (const line of statusLines) statusBox.appendChild(el('div', 'quality-status-line', line));
+    statusBox.hidden = statusLines.length === 0;
+
+    const grid = $('qualitySummaryGrid');
+    grid.textContent = '';
+    const pairs = [];
+    if (status === 'ok') {
+      pairs.push(['个人通过率', `${summary.passRatePct ?? '—'}% · 合格 ${summary.passed ?? 0} / 已判 ${summary.judged ?? 0}`]);
+      pairs.push(['未通过 / 进行中', `未通过 ${summary.failed ?? 0} · 进行中 ${summary.inProgress ?? 0} · 真实合格 ${summary.realPassed ?? 0} · 短会话豁免 ${summary.shortExempt ?? 0}`]);
+      pairs.push(['并发', `${summary.concurrency ?? '—'}（${summary.concurrencyMin ?? '—'}~${summary.concurrencyMax ?? '—'}，步进 ${summary.concurrencyStep ?? '—'}；通过线 ${summary.passPercent ?? '—'}%，保持线 ${summary.holdPercent ?? '—'}%）`]);
+      if (tier) {
+        pairs.push(['质量档位', `${tier.tier || '—'} 档 · ${tier.active ? '生效中' : '未生效'} · 算力 ${tier.compute || '—'}${tier.overflow ? ' · 可溢出' : ''} · 复核 ${tier.reviewState || '—'}`]);
+        pairs.push(['分档通过率', `${tier.passRatePct ?? '—'}%（${tier.passed ?? 0}/${tier.judged ?? 0}）· 并发 ${tier.concurrency ?? '—'}`]);
+        pairs.push(['档位额度', `基础 $${fmtUsd(tier.baseUsd)} · 本期滚动 $${fmtUsd(tier.spentInWindow)} / $${fmtUsd(tier.stepUsd)} · 预审 $${fmtUsd(tier.pretriggerAt80pct)} · 剩余缓冲 $${fmtUsd(tier.graceRemainingUsd)} / $${fmtUsd(tier.graceBufferUsd)}`]);
+        pairs.push(['档位权益', Array.isArray(tier.entitlements) && tier.entitlements.length ? tier.entitlements.join('、') : '—']);
+      }
+      pairs.push(['判卷门槛', `用户 ≥${summary.minUserTurns ?? '—'} 轮 · 助手 ≥${summary.minAssistantTurns ?? '—'} 轮 · 数据冷静期 ${summary.exportCoolingHours ?? '—'} 小时`]);
+      pairs.push(['单会话上限', `GPT ${summary.maxSessionCalls ?? '—'} 次 / ${summary.maxAssistantTurns ?? '—'} 轮 · Gemini ${summary.geminiMaxSessionCalls ?? '—'} 次 / ${summary.geminiMaxAssistantTurns ?? '—'} 轮`]);
+      pairs.push(['短会话豁免', `按本人总花费 ${summary.shortFreePercent ?? '—'}% 折算 · 豁免上限 ${summary.shortExempt ?? 0} 条 · 最短判定 ${summary.minJudged ?? '—'} 条`]);
+      pairs.push(['升档/并发规则', `快速升档 ${summary.parallelFastUpRate ?? '—'}% → 并发 ${summary.parallelFastUpJump ?? '—'}（最高 ${summary.parallelFastMax ?? '—'}）${summary.parallelRule ? ' · ' + summary.parallelRule : ''}`]);
+      if (dollar) {
+        const win = dollar.windowNano || {};
+        const sumWin = ['G', 'D', 'P', 'U', 'E', 'X'].reduce((acc, key) => acc + (Number(win[key]) || 0), 0) / 1e9;
+        const sumNew = Object.values(dollar.newNano || {}).reduce((acc, value) => acc + (Number(value) || 0), 0) / 1e9;
+        pairs.push(['500 美元/7 天试算', `模式 ${dollar.mode || '—'}${dollar.ready ? ' · 就绪' : ' · 未就绪'} · 当前窗口 $${sumWin.toFixed(2)} · 新口径 $${sumNew.toFixed(2)} · 预计并发 ${dollar.previous ?? '—'} → ${dollar.proposed ?? '—'}（${dollar.diff || '—'}）${dollar.trial ? ' · ' + dollar.trial : ''}`]);
+      }
+      if (summary.sessionLimit) pairs.push(['官方会话限额说明', summary.sessionLimit]);
+      if (summary.status) pairs.push(['账号状态', summary.status]);
+      if (summary.pendingOptInCount) pairs.push(['待选择加入', String(summary.pendingOptInCount)]);
+    } else {
+      pairs.push(['接口状态', quality.message || status]);
+    }
+    for (const [k, v] of pairs) {
+      const item = el('div', 'kv-item');
+      item.appendChild(el('span', 'kv-k', k));
+      item.appendChild(el('span', 'quality-v', v));
+      grid.appendChild(item);
+    }
+
+    const reasonBox = $('qualityReasons');
+    reasonBox.textContent = '';
+    const reasons = Array.isArray(quality.reasonCounts) ? quality.reasonCounts : [];
+    if (reasons.length === 0) {
+      reasonBox.appendChild(el('p', 'empty', status === 'ok' ? '暂无未通过原因记录' : '接口未返回原因分布'));
+    } else {
+      for (const reason of reasons) {
+        const row = el('div', 'reason-item');
+        row.appendChild(el('span', 'tag warn', `${reason.count ?? 0} 次`));
+        const text = el('div', 'reason-text');
+        text.appendChild(el('strong', '', reason.label || reason.code || '未知原因'));
+        if (reason.hint) text.appendChild(el('div', 'reason-hint', reason.hint));
+        row.appendChild(text);
+        reasonBox.appendChild(row);
+      }
+    }
+
+    const policyBox = $('qualityPolicyHelp');
+    policyBox.textContent = '';
+    const policies = Array.isArray(summary.policyHelp) ? summary.policyHelp : [];
+    if (policies.length === 0) {
+      policyBox.appendChild(el('p', 'empty', '接口未返回政策说明'));
+    } else {
+      for (const policy of policies) {
+        const details = el('details', 'policy-item');
+        details.appendChild(el('summary', '', policy.title || '说明'));
+        details.appendChild(el('div', 'policy-text', policy.text || ''));
+        policyBox.appendChild(details);
+      }
+    }
+
+    const rowsBody = $('qualityRowsBody');
+    rowsBody.textContent = '';
+    const detailRows = Array.isArray(quality.rows) ? quality.rows : [];
+    $('qualityRowsEmpty').hidden = detailRows.length > 0;
+    for (const row of detailRows) {
+      const tr = el('tr');
+      tr.appendChild(el('td', 'mono', fmtTime(row.recordedAt)));
+      const verdictTd = el('td');
+      verdictTd.appendChild(el('span', `tag ${qualityVerdictClass(row)}`, qualityVerdictText(row)));
+      tr.appendChild(verdictTd);
+      tr.appendChild(el('td', '', row.adoption || '—'));
+      tr.appendChild(el('td', 'mono', `用户 ${row.userTurns ?? 0} · 助手 ${row.assistantTurns ?? 0}`));
+      tr.appendChild(el('td', 'mono', row.currentContext ? `当前 ${row.currentContext.user ?? 0} / ${row.currentContext.assistant ?? 0}` : '—'));
+      const reasonText = row.reasonLabel || (Array.isArray(row.reasons) && row.reasons[0]?.label) || '—';
+      const reasonTd = el('td', 'quality-reason-cell', reasonText);
+      const hint = row.reasonHint || (Array.isArray(row.reasons) ? row.reasons.map(item => item.hint).filter(Boolean).join('\n') : '');
+      if (hint) reasonTd.title = hint;
+      tr.appendChild(reasonTd);
+      tr.appendChild(el('td', 'mono', row.deadline ? fmtTime(row.deadline) : '—'));
+      rowsBody.appendChild(tr);
+    }
+  }
+
   function categoryTag(cat, status) {
     if (cat === 'ok') return el('span', 'tag ok', `${status} 正常`);
     if (cat === 'session_100') return el('span', 'tag err', '400 100次/轮上限');
@@ -164,6 +328,8 @@
       row.appendChild(track);
       sessionList.appendChild(row);
     }
+
+    renderQuality(quality, sessions, fmtTime, el);
 
     const rBody = $('relayEventBody');
     rBody.textContent = '';
