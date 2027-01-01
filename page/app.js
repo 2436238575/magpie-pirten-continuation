@@ -46,6 +46,7 @@
     const relay = data.relay || {};
     const routing = data.routing || {};
     const sessions = data.sessions || { total: 0, maxCount: 0, items: [] };
+    const quality = data.quality || { status: 'unconfigured', rows: 0, matched: 0, message: '' };
     const media = data.mediaCache || { count: 0, totalKB: 0 };
     const usage = data.usage || { counts: {}, recent: [] };
     const uc = usage.counts || {};
@@ -104,16 +105,62 @@
     sessionList.textContent = '';
     const sItems = Array.isArray(sessions.items) ? sessions.items : [];
     $('sessionEmpty').hidden = sItems.length > 0;
+    let qualityMeta = '只读判卷未配置令牌（quality-token）· 会话标记为未匹配';
+    if (quality.status === 'ok') {
+      qualityMeta = `只读判卷已匹配 ${quality.matched ?? 0} / ${sessions.total ?? 0} 个会话 · 明细 ${quality.rows ?? 0} 条 · 更新于 ${fmtTime(quality.fetchedAt)}`;
+    } else if (quality.status === 'expired') {
+      qualityMeta = '只读判卷登录已失效，请在浏览器重新登录并更新 quality-token';
+    } else if (quality.status === 'rate_limited') {
+      qualityMeta = '只读判卷请求过于频繁，稍后自动重试';
+    } else if (quality.status === 'error') {
+      qualityMeta = `只读判卷暂不可用：${quality.message || '请求失败'}`;
+    }
+    $('sessionMeta').textContent = qualityMeta;
+
+    function qualityTag(q) {
+      if (!q || q.matched !== true) return el('span', 'tag muted', '未匹配');
+      const verdict = q.verdict || '';
+      const cls = q.retracted ? 'err'
+        : verdict === 'pass' ? 'ok'
+          : verdict === 'fail' ? 'err'
+            : verdict === 'pending' ? 'warn'
+              : 'muted';
+      const tag = el('span', `tag ${cls}`, q.verdictLabel || '未知');
+      const hint = [q.reasonLabel, q.reasonHint].filter(Boolean).join('\n');
+      if (hint) tag.title = hint;
+      return tag;
+    }
+
     for (const s of sItems) {
       const row = el('div', 'session-row');
       const top = el('div', 'session-top');
-      top.appendChild(el('span', 'mono', `#${s.idShort}`));
-      top.appendChild(el('span', 'mono',`${s.count} / ${s.warnTurns ?? warnTurns}（余 ${s.remaining}）`));
+      const identity = el('div', 'session-identity');
+      identity.appendChild(el('span', 'mono session-id', s.sessionId || `#${s.idShort}（旧条目）`));
+      if (s.firstMessage) identity.appendChild(el('span', 'session-msg', `「${s.firstMessage}」`));
+      else identity.appendChild(el('span', 'session-msg', '（无首消息预览）'));
+      top.appendChild(identity);
+      top.appendChild(qualityTag(s.quality));
+      row.appendChild(top);
+
+      const metaLine = el('div', 'session-meta');
+      metaLine.appendChild(el('span', 'mono', `调用 ${s.count} / ${s.warnTurns ?? warnTurns}（余 ${s.remaining}）`));
+      metaLine.appendChild(el('span', 'mono', `用户 ${Number.isSafeInteger(s.userCount) ? s.userCount : '—'} 轮`));
+      if (s.lastAt) metaLine.appendChild(el('span', 'session-time', `最近 ${fmtTime(s.lastAt)}`));
+      const q = s.quality;
+      if (q && q.matched === true) {
+        const detail = [];
+        if (q.adoption) detail.push(q.adoption);
+        if (q.verdict !== 'pass' && q.reasonLabel) detail.push(q.reasonLabel);
+        if (q.recordedAt) detail.push(`判卷 ${fmtTime(q.recordedAt)}`);
+        if (q.userTurns || q.assistantTurns) detail.push(`判卷 用户${q.userTurns ?? 0}·助手${q.assistantTurns ?? 0}`);
+        if (detail.length) metaLine.appendChild(el('span', 'session-quality-detail', detail.join(' · ')));
+      }
+      row.appendChild(metaLine);
+
       const track = el('div', 'bar-track');
       const fill = el('div', `bar-fill ${s.state === 'rotate' ? 'rotate' : s.state === 'near' ? 'near' : ''}`);
       fill.style.width = `${Math.min(100, Math.round((s.ratio || 0) * 100))}%`;
       track.appendChild(fill);
-      row.appendChild(top);
       row.appendChild(track);
       sessionList.appendChild(row);
     }

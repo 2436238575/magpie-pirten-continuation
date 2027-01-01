@@ -27,7 +27,7 @@
 
   <section class="tiles">
     <article class="tile">
-      <div class="tile-label">会话别名最高计数</div>
+      <div class="tile-label">会话最高调用计数</div>
       <div class="tile-value" id="kpiSession">—</div>
       <div class="tile-meta" id="kpiSessionMeta">活跃会话数 —</div>
     </article>
@@ -50,8 +50,8 @@
 
   <section class="card">
     <div class="card-head">
-      <h2>中继会话计数（已脱敏）</h2>
-      <span class="meta" id="sessionMeta">仅展示 SHA-256 前 8 位与调用计数，不含正文与原会话 ID</span>
+      <h2>中继会话计数</h2>
+      <span class="meta" id="sessionMeta">展示会话 ID、首个用户消息前 15 字、调用计数与用户消息计数，并匹配 Pirten 只读判卷结果</span>
     </div>
     <div class="session-list" id="sessionList"></div>
     <p class="empty" id="sessionEmpty" hidden>暂无经由中继的 Pirten 会话记录</p>

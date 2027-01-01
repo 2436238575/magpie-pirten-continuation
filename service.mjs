@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createRelay } from './lib/relay.mjs'
 import { createMediaConverter } from './lib/media.mjs'
 import { buildSnapshot, writeDataScriptAtomic } from './lib/status-snapshot.mjs'
+import { DEFAULT_QUALITY_BASE, DEFAULT_QUALITY_REFRESH_MS, DEFAULT_QUALITY_TOKEN_FILE, fetchPirtenQuality, loadQualityToken } from './lib/quality.mjs'
 
 const SERVICE_NAME = 'magpie-pirten-continuation'
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -45,6 +46,13 @@ function normalizeServiceOptions(raw = {}) {
     upstreamLabel,
     stripContinuationFields: source.stripContinuationFields === true,
     rotatePromptCacheKey: source.rotatePromptCacheKey === true,
+    qualityApiBase: typeof source.qualityApiBase === 'string' && source.qualityApiBase.trim()
+      ? source.qualityApiBase.trim()
+      : DEFAULT_QUALITY_BASE,
+    qualityTokenFile: typeof source.qualityTokenFile === 'string' && source.qualityTokenFile.trim()
+      ? source.qualityTokenFile.trim()
+      : DEFAULT_QUALITY_TOKEN_FILE,
+    qualityRefreshMs: num(source.qualityRefreshMs, DEFAULT_QUALITY_REFRESH_MS, 10000, 600000),
     stateFile: typeof source.stateFile === 'string' && source.stateFile.trim()
       ? source.stateFile.trim()
       : join(homedir(), '.config', 'magpie', 'pirten-continuation', 'sessions.json'),
@@ -85,6 +93,9 @@ async function startMonitorService(rawOptions = {}) {
   let relay = null
   let relayReused = false
   let timer = null
+  let qualityTimer = null
+  let qualityInFlight = false
+  let qualityState = { status: 'unconfigured', message: '未配置只读判卷令牌', fetchedAt: '', rows: [], summary: null }
   let lastRemoteStatus = null
   let writePending = false
 
@@ -99,12 +110,45 @@ async function startMonitorService(rawOptions = {}) {
         stateFile: config.stateFile,
         mediaCacheDir: config.mediaCacheDir,
         relayReused,
+        quality: qualityState,
       })
       writeDataScriptAtomic(DATA_JS_PATH, snapshot)
     } catch {
       // Snapshot failure must never break request proxying.
     } finally {
       writePending = false
+    }
+  }
+
+  const refreshQuality = async () => {
+    if (qualityInFlight) return
+    qualityInFlight = true
+    try {
+      const loaded = loadQualityToken({ tokenFile: config.qualityTokenFile })
+      if (!loaded) {
+        qualityState = { status: 'unconfigured', message: '未配置只读判卷令牌', fetchedAt: '', rows: [], summary: null }
+      } else if (loaded.expiresAt && loaded.expiresAt <= Date.now()) {
+        qualityState = { status: 'expired', message: '判卷登录令牌已过期，请在浏览器重新登录并更新 quality-token', fetchedAt: '', rows: [], summary: null }
+      } else {
+        const result = await fetchPirtenQuality({
+          token: loaded.token,
+          userAgent: loaded.userAgent,
+          baseUrl: config.qualityApiBase,
+        })
+        const keepRows = result.status !== 'ok' && result.status !== 'expired' && result.status !== 'unconfigured'
+        qualityState = {
+          status: result.status,
+          message: result.message,
+          fetchedAt: result.status === 'ok' ? new Date().toISOString() : (keepRows ? qualityState.fetchedAt : ''),
+          rows: result.status === 'ok' ? result.rows : (keepRows ? qualityState.rows : []),
+          summary: result.status === 'ok' ? result.summary : (keepRows ? qualityState.summary : null),
+        }
+      }
+      flushSnapshot()
+    } catch {
+      // Quality lookup must never break proxying or page generation.
+    } finally {
+      qualityInFlight = false
     }
   }
 
@@ -159,6 +203,9 @@ async function startMonitorService(rawOptions = {}) {
   }
 
   await attachOrStart()
+  void refreshQuality()
+  qualityTimer = setInterval(() => { void refreshQuality() }, config.qualityRefreshMs)
+  qualityTimer.unref?.()
 
   timer = setInterval(async () => {
     if (relayReused) {
@@ -179,6 +226,7 @@ async function startMonitorService(rawOptions = {}) {
     reused: relayReused,
     async close() {
       if (timer) { clearInterval(timer); timer = null }
+      if (qualityTimer) { clearInterval(qualityTimer); qualityTimer = null }
       if (relay) await relay.close()
       activeController = null
     },

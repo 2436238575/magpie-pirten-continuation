@@ -97,12 +97,63 @@ test('reserves counts and rotates before request rotateEvery+1', async () => {
     assert.equal(seen[0], seen[1])
     assert.notEqual(seen[1], seen[2])
     const raw = await readFile(f.relay.stateFile, 'utf8')
-    assert.equal(raw.includes('same-conversation'), false)
     const state = JSON.parse(raw)
-    assert.deepEqual(Object.keys(Object.values(state.sessions)[0]).sort(), ['alias', 'count'])
-    assert.equal(Object.values(state.sessions)[0].count, 1)
+    const row = Object.values(state.sessions)[0]
+    assert.equal(row.sessionId, 'same-conversation')
+    assert.notEqual(row.alias, 'same-conversation')
+    assert.equal(row.count, 1)
+    assert.equal(row.userCount, 0)
+    assert.deepEqual(Object.keys(row).sort(), ['alias', 'count', 'firstAt', 'lastAt', 'lastEndAt', 'sessionId', 'userCount'])
     if (process.platform !== 'win32') assert.equal((await stat(f.relay.stateFile)).mode & 0o777, 0o600)
     assert.equal(f.relay.status.rotations, 1)
+  } finally { await f.dispose() }
+})
+
+test('tracks the raw session id, first user message preview and max user message count', async () => {
+  const session = 'ses_meta_test_123'
+  const f = await fixture((req, res) => {
+    req.resume()
+    req.on('end', () => response(res, 200, { ok: true }))
+  })
+  const send = (input) => fetch(f.base + '/v1/responses', {
+    method: 'POST',
+    headers: { authorization: 'Bearer test', 'x-opencode-session-id': session, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-6.3-astra', input }),
+  })
+  try {
+    const first = await send([
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: [{ type: 'input_text', text: '  这是第一条用户消息超过十五个字需要截断  ' }] },
+      { role: 'assistant', content: [{ type: 'output_text', text: '收到' }] },
+      { role: 'user', content: '第二条用户消息' },
+    ])
+    assert.equal(first.status, 200)
+    let state = JSON.parse(await readFile(f.relay.stateFile, 'utf8'))
+    let row = Object.values(state.sessions)[0]
+    assert.equal(row.sessionId, session)
+    assert.equal(row.firstMessage, '这是第一条用户消息超过十五个字')
+    assert.equal(row.userCount, 2)
+    assert.equal(row.count, 1)
+    assert.ok(Number.isFinite(Date.parse(row.firstAt)))
+    assert.ok(Number.isFinite(Date.parse(row.lastAt)))
+    assert.ok(Number.isFinite(Date.parse(row.lastEndAt)))
+    const firstAt = row.firstAt
+
+    const second = await send([
+      { role: 'user', content: '这是第一条用户消息超过十五个字需要截断' },
+      { role: 'assistant', content: '收到' },
+      { role: 'user', content: '第二条用户消息' },
+      { role: 'assistant', content: '继续' },
+      { role: 'user', content: '第三条用户消息' },
+    ])
+    assert.equal(second.status, 200)
+    state = JSON.parse(await readFile(f.relay.stateFile, 'utf8'))
+    row = Object.values(state.sessions)[0]
+    assert.equal(row.firstMessage, '这是第一条用户消息超过十五个字')
+    assert.equal(row.userCount, 3)
+    assert.equal(row.count, 2)
+    assert.equal(row.firstAt, firstAt)
+    assert.equal(row.sessionId, session)
   } finally { await f.dispose() }
 })
 

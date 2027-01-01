@@ -29,15 +29,16 @@
   - 开头连续的 `system` / `developer` 消息与 `additional_tools` 作为固定前缀保留；最新 `compaction` / 严格匹配完整头部与尾部的既有 checkpoint 仍为硬屏障。后续 `system` / `developer` 消息（如 Codex 随后台命令状态反复插入的 `<command_sessions>`）之后仍有足够模型输出段时按原逻辑作屏障；不足 `triggerTurns` 时继续折叠更早历史，并把被跨过的 `system` / `developer` / `additional_tools` 移到 checkpoint 之后作为独立顶层项，绝不序列化进 checkpoint 的 `user` 文本。用户粘贴代码片段含标签名不会误触发屏障；未知结构或孤立工具输出保守跳过（返回 `undefined`）。
   - 默认启用出站脱敏过滤（`redactSecrets: true`，选择性合并上游强化规则），覆盖 Responses 与 Chat 的请求文本字段（`instructions`、`system`、`message.content`、`agent_message.content`、`reasoning.summary` 的 `summary_text`、Chat 的 `messages[].content` / `reasoning_content` / reasoning part / `tool_calls[].function.arguments` / 工具结果、`local_shell_call.action.command` / `action.env`、`mcp_call` 参数与输出等）：除 `sk-...`、`gh[pousr]_...`、`github_pat_...`、`glpat-...`、`hf_`、`npm_`、`AKIA`/`ASIA`、`AIza...`、`xox*-...`、JWT、PEM 私钥、`Bearer`、TG Bot Token、Slack webhook 外，还增加 `whsec_` / `ya29.` / `pypi-AgEI` / `dop_v1_` / `sbp_` / `cfut_` / `vcp_`、`Authorization: Basic`、`Cookie` / `Set-Cookie`、`X-API-Key` / `X-Auth-Token` / `X-Access-Token`、`_authToken=`、带密码数据库/HTTP URL，以及保守防误伤的 `API_KEY` / `SECRET` / `PASSWORD` / `TOKEN` 赋值；不修改 `encrypted_content`、Gemini `thought_signature`、图片/文件/音视频 base64 与 ID 字段；并支持通过 `redactTerms`（不区分大小写字面量）与 `redactPatterns`（自定义正则）过滤私有域名或敏感词（避免在公开配置中硬编码个人域名）。
   - 默认 `stripContinuationFields: false`、`rotatePromptCacheKey: false`；仅在显式开启折叠时按原逻辑移除 `previous_response_id` / `conversation` 或轮换 `prompt_cache_key`（开启折叠可能触发上游 `invalid_vault_reference`，不建议日常启用）。
-- [service.mjs](service.mjs) + [lib/status-snapshot.mjs](lib/status-snapshot.mjs) + [page/](page/)（Magpie 插件宿主托管中继与监控页）：
+- [service.mjs](service.mjs) + [lib/status-snapshot.mjs](lib/status-snapshot.mjs) + [lib/quality.mjs](lib/quality.mjs) + [page/](page/)（Magpie 插件宿主托管中继与监控页）：
   - 由 Magpie 的 Bun 插件宿主加载 `service.mjs`，启动前先探测 `http://127.0.0.1:18886/health`（命中则复用，避免终端 `magpie plugin list` 等临时宿主冲突）。
-  - 监控页通过定期原子写入的 `page/data.js` 展示状态（兼容 `connect-src 'none'` 沙箱，不发起 `fetch`），仅展示脱敏计数、SHA-256 前 8 位、图片缓存用量与耗时，不含正文、密钥、别名 UUID 或原会话 ID。
+  - 监控页通过定期原子写入的 `page/data.js` 展示状态（兼容 `connect-src 'none'` 沙箱，不发起 `fetch`）。中继会话计数区按用户要求**不做脱敏**，展示原会话 ID、首个用户消息前 15 字、调用计数、用户消息计数、最近请求时间，并尝试匹配 Pirten 只读判卷接口标记“合格 / 未通过 / 判定中 / 不计入判定 / 未匹配”；仍不展示密钥、随机 alias 或完整对话正文。
+  - `lib/quality.mjs` 只读访问 `GET https://free.pirten.com/contribute/quality`：令牌只从环境变量 `PIRTEN_QUALITY_TOKEN` / `PIRTEN_QUALITY_USER_AGENT` 或本地私有文件 `~/.config/magpie/pirten-continuation/quality-token` 读取，代码与快照中不包含任何登录凭据；接口返回的 `retract_token` 等操作令牌会在规范化时全部丢弃。匹配按本地会话最后请求开始/结束时间与判卷 `recorded_at` 的接近程度进行，用户消息数用于同时间窗口内的消歧，并做一对一贪心配对。
 - [lib/relay.mjs](lib/relay.mjs) + [bin/pirten-relay.mjs](bin/pirten-relay.mjs)（亦可独立运行 Node.js >= 22 进程）：
   - Magpie 中间件无法监听端口或发起网络请求，因此伪会话轮换与图片预处理运行在独立中继中。
   - 仅绑定 `127.0.0.1`，开放 `POST /v1/responses`、`GET /health`、`GET /v1/models`、`GET /v1/models/:id` 与 `GET /v1beta/models`，并带并发上限（默认 32）。
   - `GET /v1/models` / `GET /v1/models/:id` 白名单透传上游 Responses 模型列表/条目（保留 query 与 `Authorization`，拒绝路径遍历，不计入会话轮次也不触发媒体处理）；`GET /v1beta/models` 代理到 Gemini 上游（默认 `https://api.pirten.com/v1beta`，可用 `geminiBase` / `--gemini-base` 配置），非 OpenCode / Gemini CLI 请求时把 User-Agent 设为 `opencode/1.19.6`，并给 `models/xxx` 行补上无前缀 `id`，让 Magpie 的 `models.url` 能通过客户端校验并解析出 `gemini-4-neon-high`。
   - 拒绝带 `Origin` 的浏览器来源请求（403）和缺少认证的请求（401；`/v1/responses` 需要 `Authorization`，模型列表接受 `Authorization` 或 `x-goog-api-key`）；遇到非空 `previous_response_id` / `conversation` 默认返回 409（拒绝静默丢弃）。
-  - 持久化文件 `~/.config/magpie/pirten-continuation/sessions.json`（目录 `0700` / 文件 `0600`，原子写 + 带 `O_EXCL` 互斥保护的 PID 死锁回收，会话条目上限 `1024`），仅保存原会话标识的 SHA-256、随机 UUID `alias` 与计数；损坏 JSON 启动失败且不覆盖原文件。
+  - 持久化文件 `~/.config/magpie/pirten-continuation/sessions.json`（目录 `0700` / 文件 `0600`，原子写 + 带 `O_EXCL` 互斥保护的 PID 死锁回收，会话条目上限 `1024`），保存原会话标识的 SHA-256（内部键）、随机 UUID `alias`、调用计数，以及供页面展示的原会话 ID、首个用户消息前 15 字、用户消息计数与首次/最近请求时间戳；损坏 JSON 启动失败且不覆盖原文件。旧版条目缺少的会话 ID 与最近时间会从 `usage.jsonl` 末尾只读回填，首个用户消息和用户消息计数会在该会话下一次请求时补齐。
   - 默认 `rotateEvery: 0`（关闭主动轮换，只记录会话计数供 80 轮收尾提醒；显式设为 `1..99` 才启用轮换）；启用时轮换 `session_id` / `session-id` / `x-session-id` / `x-session-affinity`、`thread_id` / `thread-id` / `x-thread-id`、`conversation_id` / `conversation-id` / `x-conversation-id`、`x-opencode-session-id` / `x-opencode-session`、`x-codex-window-id`（保留 `:suffix`）、`x-codex-turn-metadata` 与 `body.client_metadata` 中的会话/线程/窗口/轮次标识（保留 `installation_id`）、`body.metadata` 中与原会话一致的标识、`prompt_cache_key`，以及与原会话 ID 相同的 `x-client-request-id`。
   - OpenCode 2 的子agent会把自己的会话 ID 放在 `x-opencode-session-id`，但把父会话 ID 同时写进 `x-opencode-session` / `x-session-affinity` / `x-session-id` 与 `prompt_cache_key`；中继优先按 `x-opencode-session-id` 计算会话，发往上游前删除 `x-opencode-parent-session-id` / `x-parent-session-id` 并把其余会话载体统一改写为该子会话的 `alias`，避免多个并行子agent被上游合并成同一个会话。Magpie 自定义供应商默认不转发客户端会话头，需要在 `providers.json` 的 `pirten` 中配置 `passHeaders` 才会把 `x-opencode-session-id` 传到中继（见下文 OpenCode 子agent会话隔离）。
   - 仅当 HTTP 400 的 JSON `error.message`（或非 JSON 原文）匹配精准中文会话上限（`本会话累计调用已达 100 次上限`、`当前会话已达 100 轮上限`、`当前会话上下文已接近 250K 上限`）且尚未向客户端发送响应头时，换新 `alias` 重试一次（并发同批请求共用已轮换的新 `alias`，避免双倍轮换）。其他 400 / 403 / 429 一律原样透传不重试。若上游按单次请求体本身强校验 250K 上限而非会话状态锁定，则仅靠轮换别名无法通过，需另行精简或新开会话。
@@ -161,6 +162,23 @@ OpenCode 2 的子agent请求头中：`x-opencode-session-id` 是子会话自己�
 
 把该字段合并进 `~/.config/magpie/providers.json` 的 `pirten` 条目（Magpie CLI 的 `provider set` 暂不支持 `passHeaders`，需直接编辑 JSON；保留已有字段），保存后 Magpie 会按文件变化重新读取。之后每个子agent会各自维护独立的 100 次计数、250K 上下文与缓存 alias，不再与主会话或兄弟子agent合并。
 
+### 8. 只读判卷接口匹配（可选）
+
+插件会尝试用只读接口 `GET https://free.pirten.com/contribute/quality` 获取判卷明细，并为中继会话标记是否合格。该接口使用站点登录令牌（不是 Pirten API Key），且令牌绑定登录浏览器的 `User-Agent`；代码不包含任何登录凭据，令牌仅从以下位置读取：
+
+- 环境变量：`PIRTEN_QUALITY_TOKEN`，可选 `PIRTEN_QUALITY_USER_AGENT`
+- 本地私有文件：`~/.config/magpie/pirten-continuation/quality-token`（可用 `qualityTokenFile` 覆盖），内容可为纯令牌字符串，或如下 JSON（推荐同时保存绑定的浏览器 UA）：
+
+```json
+{
+  "auth_token": "<从已登录浏览器 localStorage.auth_token 获取，勿提交到仓库>",
+  "token_expires_at": 0,
+  "user_agent": "<登录浏览器的 User-Agent>"
+}
+```
+
+将文件权限限制为当前用户可读（POSIX `0600`）；令牌过期或返回 401 时页面会提示“登录已失效”，重新从已登录浏览器更新该文件即可。插件每 `qualityRefreshMs`（默认 30 秒）读取一次接口，只规范化展示字段（`recorded_at`、`verdict`、`user_turns`、`assistant_turns`、`adoption`、原因标签/提示、`current_context` 等），会丢弃响应中的 `retract_token` 等操作令牌。匹配使用本地会话的最后请求时间（开始与结束时间中更接近判卷录制时间者）以及最大用户消息计数做一对一指派，超过 120 秒窗口或未出现在接口返回列表中的会话会显示“未匹配”。
+
 ## 参数参考
 
 ### 中间件选项（`ctx.options`）
@@ -179,6 +197,9 @@ OpenCode 2 的子agent请求头中：`x-opencode-session-id` 是子会话自己�
 | `redactSecrets` | `true` | 是否对出站文本字段执行强化后的内置密钥/凭据脱敏（含 `summary_text`、`local_shell_call.action.env`、`mcp_call`、Chat reasoning/tool/arguments 等），跳过 `encrypted_content`、Gemini `thought_signature` 与媒体数据 |
 | `redactTerms` | `[]` | 自定义敏感词字面量数组（最多 64 项，不区分大小写，统一替换为 `[REDACTED_TERM]`），适合过滤私有域名/内部工具名 |
 | `redactPatterns` | `[]` | 自定义正则规则数组（最多 32 项，支持字符串或 `{ pattern, flags, replacement }`；非法正则自动忽略不阻塞请求） |
+| `qualityTokenFile` | `~/.config/magpie/pirten-continuation/quality-token` | 只读判卷站点令牌文件路径（环境变量 `PIRTEN_QUALITY_TOKEN` 优先；代码中不保存凭据） |
+| `qualityApiBase` | `https://free.pirten.com` | 只读判卷接口根地址 |
+| `qualityRefreshMs` | `30000` | 只读判卷刷新间隔（范围 `10000..600000` 毫秒） |
 
 ### `pirten-relay` CLI 选项
 
@@ -209,3 +230,4 @@ OpenCode 2 的子agent请求头中：`x-opencode-session-id` 是子会话自己�
 - 启用插件后 `service.mjs` 由 Magpie Bun 插件宿主自动托管中继与监控页（`Pirten 接续`）；终端独立调试可运行 `bin/pirten-relay.mjs start`。
 - 涉及 Pirten 账号限额/风控规则变化（例如按账号或 IP 而非会话计数、403 无订阅）时，中继与折叠均无法替代上游权限恢复。
 - 若使用 `--vision off` 且发生历史折叠，工具回传的 `input_image` 会被提取至 checkpoint `user` 消息附件区，可能触发上游对 `user` 图片的拦截或忽略。
+- 只读判卷令牌绑定登录浏览器 `User-Agent`，过期或更换浏览器后需更新本地 `quality-token`；接口仅返回最近记录与可撤回记录（当前约 20–30 条），更早会话或接口返回范围外的会话会标记“未匹配”；匹配基于请求时间与用户消息计数，若多个会话在同一秒结束且计数相同，可能归到相邻行，页面同时展示判卷时间与判卷轮数供核对。
