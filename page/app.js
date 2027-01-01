@@ -2,6 +2,10 @@
   const $ = (id) => document.getElementById(id);
   let visible = true;
   let timer = null;
+  let latestSessionItems = [];
+  let latestWarnTurns = 80;
+  let sessionFilter = 'all';
+  let sessionQuery = '';
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -78,8 +82,11 @@
     if (!card) return;
     const status = quality.status || 'unconfigured';
     const meta = $('accountQualityMeta');
+    const summary = quality.summary || {};
     if (status === 'ok') {
-      meta.textContent = `接口正常 · 更新于 ${fmtTime(quality.fetchedAt)} · 明细 ${quality.recent?.length ?? 0}/${quality.retractable?.length ?? 0} 条（合并 ${quality.rows?.length ?? 0}）· 匹配会话 ${quality.matched ?? 0}`;
+      const totalRows = Array.isArray(quality.items) ? quality.items.length : (typeof quality.rows === 'number' ? quality.rows : (quality.recent?.length ?? 0));
+      const statusPart = summary.status ? ` · 账号状态 ${summary.status}` : '';
+      meta.textContent = `接口正常${statusPart} · 更新于 ${fmtTime(quality.fetchedAt)} · 明细 ${totalRows} 条 · 匹配会话 ${quality.matched ?? 0}`;
     } else if (status === 'unconfigured') {
       meta.textContent = '未配置只读判卷令牌（quality-token）';
     } else if (status === 'expired') {
@@ -88,9 +95,7 @@
       meta.textContent = quality.message || `接口状态：${status}`;
     }
 
-    const summary = quality.summary || {};
     const tier = summary.qualityTier || null;
-    const dollar = summary.dollarV1 || null;
     const statusBox = $('qualityStatus');
     statusBox.textContent = '';
     const statusLines = [];
@@ -110,25 +115,6 @@
     if (status === 'ok') {
       pairs.push(['个人通过率', `${summary.passRatePct ?? '—'}% · 合格 ${summary.passed ?? 0} / 已判 ${summary.judged ?? 0}`]);
       pairs.push(['未通过 / 进行中', `未通过 ${summary.failed ?? 0} · 进行中 ${summary.inProgress ?? 0} · 真实合格 ${summary.realPassed ?? 0} · 短会话豁免 ${summary.shortExempt ?? 0}`]);
-      pairs.push(['并发', `${summary.concurrency ?? '—'}（${summary.concurrencyMin ?? '—'}~${summary.concurrencyMax ?? '—'}，步进 ${summary.concurrencyStep ?? '—'}；通过线 ${summary.passPercent ?? '—'}%，保持线 ${summary.holdPercent ?? '—'}%）`]);
-      if (tier) {
-        pairs.push(['质量档位', `${tier.tier || '—'} 档 · ${tier.active ? '生效中' : '未生效'} · 算力 ${tier.compute || '—'}${tier.overflow ? ' · 可溢出' : ''} · 复核 ${tier.reviewState || '—'}`]);
-        pairs.push(['分档通过率', `${tier.passRatePct ?? '—'}%（${tier.passed ?? 0}/${tier.judged ?? 0}）· 并发 ${tier.concurrency ?? '—'}`]);
-        pairs.push(['档位额度', `基础 $${fmtUsd(tier.baseUsd)} · 本期滚动 $${fmtUsd(tier.spentInWindow)} / $${fmtUsd(tier.stepUsd)} · 预审 $${fmtUsd(tier.pretriggerAt80pct)} · 剩余缓冲 $${fmtUsd(tier.graceRemainingUsd)} / $${fmtUsd(tier.graceBufferUsd)}`]);
-        pairs.push(['档位权益', Array.isArray(tier.entitlements) && tier.entitlements.length ? tier.entitlements.join('、') : '—']);
-      }
-      pairs.push(['判卷门槛', `用户 ≥${summary.minUserTurns ?? '—'} 轮 · 助手 ≥${summary.minAssistantTurns ?? '—'} 轮 · 数据冷静期 ${summary.exportCoolingHours ?? '—'} 小时`]);
-      pairs.push(['单会话上限', `GPT ${summary.maxSessionCalls ?? '—'} 次 / ${summary.maxAssistantTurns ?? '—'} 轮 · Gemini ${summary.geminiMaxSessionCalls ?? '—'} 次 / ${summary.geminiMaxAssistantTurns ?? '—'} 轮`]);
-      pairs.push(['短会话豁免', `按本人总花费 ${summary.shortFreePercent ?? '—'}% 折算 · 豁免上限 ${summary.shortExempt ?? 0} 条 · 最短判定 ${summary.minJudged ?? '—'} 条`]);
-      pairs.push(['升档/并发规则', `快速升档 ${summary.parallelFastUpRate ?? '—'}% → 并发 ${summary.parallelFastUpJump ?? '—'}（最高 ${summary.parallelFastMax ?? '—'}）${summary.parallelRule ? ' · ' + summary.parallelRule : ''}`]);
-      if (dollar) {
-        const win = dollar.windowNano || {};
-        const sumWin = ['G', 'D', 'P', 'U', 'E', 'X'].reduce((acc, key) => acc + (Number(win[key]) || 0), 0) / 1e9;
-        const sumNew = Object.values(dollar.newNano || {}).reduce((acc, value) => acc + (Number(value) || 0), 0) / 1e9;
-        pairs.push(['500 美元/7 天试算', `模式 ${dollar.mode || '—'}${dollar.ready ? ' · 就绪' : ' · 未就绪'} · 当前窗口 $${sumWin.toFixed(2)} · 新口径 $${sumNew.toFixed(2)} · 预计并发 ${dollar.previous ?? '—'} → ${dollar.proposed ?? '—'}（${dollar.diff || '—'}）${dollar.trial ? ' · ' + dollar.trial : ''}`]);
-      }
-      if (summary.sessionLimit) pairs.push(['官方会话限额说明', summary.sessionLimit]);
-      if (summary.status) pairs.push(['账号状态', summary.status]);
       if (summary.pendingOptInCount) pairs.push(['待选择加入', String(summary.pendingOptInCount)]);
     } else {
       pairs.push(['接口状态', quality.message || status]);
@@ -139,6 +125,8 @@
       item.appendChild(el('span', 'quality-v', v));
       grid.appendChild(item);
     }
+
+    renderQuotaPanel(tier, status === 'ok');
 
     const reasonBox = $('qualityReasons');
     reasonBox.textContent = '';
@@ -157,24 +145,23 @@
       }
     }
 
-    const policyBox = $('qualityPolicyHelp');
-    policyBox.textContent = '';
-    const policies = Array.isArray(summary.policyHelp) ? summary.policyHelp : [];
-    if (policies.length === 0) {
-      policyBox.appendChild(el('p', 'empty', '接口未返回政策说明'));
-    } else {
-      for (const policy of policies) {
-        const details = el('details', 'policy-item');
-        details.appendChild(el('summary', '', policy.title || '说明'));
-        details.appendChild(el('div', 'policy-text', policy.text || ''));
-        policyBox.appendChild(details);
-      }
-    }
-
     const rowsBody = $('qualityRowsBody');
     rowsBody.textContent = '';
-    const detailRows = Array.isArray(quality.rows) ? quality.rows : [];
+    let detailRows = [];
+    if (Array.isArray(quality.items)) detailRows = quality.items;
+    else if (Array.isArray(quality.rows)) detailRows = quality.rows;
+    else if (Array.isArray(quality.recent) || Array.isArray(quality.retractable)) {
+      const seen = new Set();
+      for (const item of [...(quality.recent || []), ...(quality.retractable || [])]) {
+        const key = `${item.recordedAt || ''}|${item.userTurns ?? ''}|${item.verdict || ''}`;
+        if (!seen.has(key)) { seen.add(key); detailRows.push(item); }
+      }
+    }
+    const countLabel = $('qualityRowsCount');
+    if (countLabel) countLabel.textContent = detailRows.length ? `共 ${detailRows.length} 条 · 上下滚动查看更多` : '';
     $('qualityRowsEmpty').hidden = detailRows.length > 0;
+    const qualityTableBox = document.querySelector('.quality-table-box');
+    if (qualityTableBox) qualityTableBox.hidden = detailRows.length === 0;
     for (const row of detailRows) {
       const tr = el('tr');
       tr.appendChild(el('td', 'mono', fmtTime(row.recordedAt)));
@@ -265,13 +252,13 @@
     $('kpiUsageMeta').textContent =
       `100次/轮 ${uc.session100 ?? 0} · 250K ${uc.context250k ?? 0} · 敏感 ${uc.sensitiveBlocked ?? 0} · 图片 ${uc.imageBlocked ?? 0} · 403 ${uc.noSub403 ?? 0} · 取消 ${uc.cancelled ?? 0}`;
 
-    const sessionList = $('sessionList');
-    sessionList.textContent = '';
-    const sItems = Array.isArray(sessions.items) ? sessions.items : [];
-    $('sessionEmpty').hidden = sItems.length > 0;
+    latestSessionItems = Array.isArray(sessions.items) ? sessions.items : [];
+    latestWarnTurns = warnTurns;
+    renderSessionTable();
+
     let qualityMeta = '只读判卷未配置令牌（quality-token）· 会话标记为未匹配';
     if (quality.status === 'ok') {
-      qualityMeta = `只读判卷已匹配 ${quality.matched ?? 0} / ${sessions.total ?? 0} 个会话 · 明细 ${quality.rows ?? 0} 条 · 更新于 ${fmtTime(quality.fetchedAt)}`;
+      qualityMeta = `已匹配判卷 ${quality.matched ?? 0} / ${sessions.total ?? 0} 个会话 · 更新于 ${fmtTime(quality.fetchedAt)}`;
     } else if (quality.status === 'expired') {
       qualityMeta = '只读判卷登录已失效，请在浏览器重新登录并更新 quality-token';
     } else if (quality.status === 'rate_limited') {
@@ -280,54 +267,6 @@
       qualityMeta = `只读判卷暂不可用：${quality.message || '请求失败'}`;
     }
     $('sessionMeta').textContent = qualityMeta;
-
-    function qualityTag(q) {
-      if (!q || q.matched !== true) return el('span', 'tag muted', '未匹配');
-      const verdict = q.verdict || '';
-      const cls = q.retracted ? 'err'
-        : verdict === 'pass' ? 'ok'
-          : verdict === 'fail' ? 'err'
-            : verdict === 'pending' ? 'warn'
-              : 'muted';
-      const tag = el('span', `tag ${cls}`, q.verdictLabel || '未知');
-      const hint = [q.reasonLabel, q.reasonHint].filter(Boolean).join('\n');
-      if (hint) tag.title = hint;
-      return tag;
-    }
-
-    for (const s of sItems) {
-      const row = el('div', 'session-row');
-      const top = el('div', 'session-top');
-      const identity = el('div', 'session-identity');
-      identity.appendChild(el('span', 'mono session-id', s.sessionId || `#${s.idShort}（旧条目）`));
-      if (s.firstMessage) identity.appendChild(el('span', 'session-msg', `「${s.firstMessage}」`));
-      else identity.appendChild(el('span', 'session-msg', '（无首消息预览）'));
-      top.appendChild(identity);
-      top.appendChild(qualityTag(s.quality));
-      row.appendChild(top);
-
-      const metaLine = el('div', 'session-meta');
-      metaLine.appendChild(el('span', 'mono', `调用 ${s.count} / ${s.warnTurns ?? warnTurns}（余 ${s.remaining}）`));
-      metaLine.appendChild(el('span', 'mono', `用户 ${Number.isSafeInteger(s.userCount) ? s.userCount : '—'} 轮`));
-      if (s.lastAt) metaLine.appendChild(el('span', 'session-time', `最近 ${fmtTime(s.lastAt)}`));
-      const q = s.quality;
-      if (q && q.matched === true) {
-        const detail = [];
-        if (q.adoption) detail.push(q.adoption);
-        if (q.verdict !== 'pass' && q.reasonLabel) detail.push(q.reasonLabel);
-        if (q.recordedAt) detail.push(`判卷 ${fmtTime(q.recordedAt)}`);
-        if (q.userTurns || q.assistantTurns) detail.push(`判卷 用户${q.userTurns ?? 0}·助手${q.assistantTurns ?? 0}`);
-        if (detail.length) metaLine.appendChild(el('span', 'session-quality-detail', detail.join(' · ')));
-      }
-      row.appendChild(metaLine);
-
-      const track = el('div', 'bar-track');
-      const fill = el('div', `bar-fill ${s.state === 'rotate' ? 'rotate' : s.state === 'near' ? 'near' : ''}`);
-      fill.style.width = `${Math.min(100, Math.round((s.ratio || 0) * 100))}%`;
-      track.appendChild(fill);
-      row.appendChild(track);
-      sessionList.appendChild(row);
-    }
 
     renderQuality(quality, sessions, fmtTime, el);
 
@@ -383,6 +322,190 @@
     }
   }
 
+  function renderQuotaPanel(tier, show) {
+    const panel = $('qualityQuotaPanel');
+    if (!panel) return;
+    panel.textContent = '';
+    panel.hidden = !show || !tier;
+    if (!show || !tier) return;
+
+    const step = Number(tier.stepUsd) || 0;
+    const spent = Number(tier.spentInWindow) || 0;
+    const pretrigger = Number(tier.pretriggerAt80pct);
+    const usedPct = step > 0 ? (spent / step) * 100 : 0;
+    const prePct = step > 0 && Number.isFinite(pretrigger) ? (pretrigger / step) * 100 : 80;
+    const spentClass = usedPct >= 90 ? 'err' : usedPct >= prePct - 10 ? 'warn' : '';
+
+    const head = el('div', 'quota-head');
+    head.appendChild(el('span', 'quota-title', `${tier.tier || '—'} 档 · ${tier.active ? '生效中' : '未生效'} · 算力 ${tier.compute || '—'}${tier.overflow ? ' · 可溢出' : ''}`));
+    head.appendChild(el('span', `quota-pct ${spentClass}`.trim(), `${usedPct.toFixed(1)}%`));
+    panel.appendChild(head);
+
+    const sub = el('div', 'quota-sub');
+    sub.appendChild(el('span', 'quota-sub-item', `分档通过率 ${tier.passRatePct ?? '—'}%（${tier.passed ?? 0}/${tier.judged ?? 0}）· 并发 ${tier.concurrency ?? '—'}`));
+    const ent = Array.isArray(tier.entitlements) && tier.entitlements.length ? tier.entitlements.join('、') : '—';
+    sub.appendChild(el('span', 'quota-sub-item', `档位权益 ${ent}`));
+    panel.appendChild(sub);
+
+    const track = el('div', 'quota-track');
+    track.title = `本期滚动 $${fmtUsd(spent)} / $${fmtUsd(step)}`;
+    const fill = el('div', `quota-fill ${spentClass}`.trim());
+    fill.style.width = `${Math.max(0, Math.min(100, usedPct)).toFixed(2)}%`;
+    track.appendChild(fill);
+    if (prePct > 0 && prePct <= 100) {
+      const tick = el('div', 'quota-tick');
+      tick.style.left = `${prePct.toFixed(2)}%`;
+      tick.title = `预审线 $${fmtUsd(pretrigger)}（${Math.round(prePct)}%）`;
+      track.appendChild(tick);
+    }
+    panel.appendChild(track);
+
+    const foot = el('div', 'quota-foot');
+    foot.appendChild(el('span', 'mono', `已用 $${fmtUsd(spent)} / $${fmtUsd(step)}`));
+    foot.appendChild(el('span', 'mono', `预审 $${fmtUsd(pretrigger)}`));
+    foot.appendChild(el('span', 'mono', `缓冲 $${fmtUsd(tier.graceRemainingUsd)} / $${fmtUsd(tier.graceBufferUsd)}`));
+    foot.appendChild(el('span', 'mono', `基础 $${fmtUsd(tier.baseUsd)}`));
+    panel.appendChild(foot);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* fall through to execCommand */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function qualityTag(q) {
+    if (!q || q.matched !== true) return el('span', 'tag muted', '未匹配');
+    const verdict = q.verdict || '';
+    const cls = q.retracted ? 'err'
+      : verdict === 'pass' ? 'ok'
+        : verdict === 'fail' ? 'err'
+          : verdict === 'pending' ? 'warn'
+            : 'muted';
+    const tag = el('span', `tag ${cls}`, q.verdictLabel || '未知');
+    const hint = [q.reasonLabel, q.reasonHint].filter(Boolean).join('\n');
+    if (hint) tag.title = hint;
+    return tag;
+  }
+
+  function renderSessionTable() {
+    const body = $('sessionBody');
+    if (!body) return;
+    body.textContent = '';
+    const query = sessionQuery.trim().toLowerCase();
+    const filtered = latestSessionItems.filter((s) => {
+      if (sessionFilter === 'near' && s.state === 'ok') return false;
+      if (sessionFilter === 'fail' && s.quality?.verdict !== 'fail') return false;
+      if (sessionFilter === 'unmatched' && s.quality?.matched === true) return false;
+      if (query) {
+        const hay = `${s.sessionId || ''} ${s.idShort || ''} ${s.firstMessage || ''}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    const box = document.querySelector('.session-table-box');
+    if (box) box.hidden = filtered.length === 0;
+    $('sessionEmpty').hidden = filtered.length > 0;
+    const shownMeta = $('sessionShownMeta');
+    if (shownMeta) shownMeta.textContent = `显示 ${filtered.length} / 共 ${latestSessionItems.length} 个会话`;
+
+    for (const s of filtered) {
+      const tr = el('tr');
+
+      const idTd = el('td', 'col-session');
+      const rawId = s.sessionId || `#${s.idShort}（旧条目）`;
+      const idEl = el('span', 'session-full-id', rawId);
+      idEl.title = `点击复制完整会话 ID：${rawId}`;
+      idEl.addEventListener('click', async () => {
+        const ok = await copyText(rawId);
+        const prev = idEl.textContent;
+        idEl.classList.add('copied');
+        idEl.textContent = ok ? '已复制 ✓' : prev;
+        setTimeout(() => {
+          idEl.classList.remove('copied');
+          idEl.textContent = prev;
+        }, 900);
+      });
+      idTd.appendChild(idEl);
+      if (s.firstMessage) {
+        const msgEl = el('span', 'session-first-msg', `「${s.firstMessage}」`);
+        msgEl.title = s.firstMessage;
+        idTd.appendChild(msgEl);
+      }
+      tr.appendChild(idTd);
+
+      const progTd = el('td', 'col-progress');
+      const wrap = el('div', 'progress-cell');
+      const track = el('div', 'bar-track');
+      const fill = el('div', `bar-fill ${s.state === 'rotate' ? 'rotate' : s.state === 'near' ? 'near' : ''}`);
+      fill.style.width = `${Math.min(100, Math.round((s.ratio || 0) * 100))}%`;
+      track.appendChild(fill);
+      wrap.appendChild(track);
+      const target = s.warnTurns ?? latestWarnTurns;
+      const num = el('span', `progress-num ${s.state === 'rotate' ? 'rotate' : s.state === 'near' ? 'near' : ''}`, `${s.count}/${target}`);
+      num.title = `剩余 ${s.remaining ?? Math.max(0, target - s.count)} 轮触发提醒`;
+      wrap.appendChild(num);
+      progTd.appendChild(wrap);
+      tr.appendChild(progTd);
+
+      tr.appendChild(el('td', 'mono', Number.isSafeInteger(s.userCount) ? s.userCount : '—'));
+
+      const qTd = el('td');
+      qTd.appendChild(qualityTag(s.quality));
+      const q = s.quality;
+      if (q && q.matched === true && q.verdict !== 'pass' && q.reasonLabel) {
+        const r = el('span', 'quality-cell-reason', q.reasonLabel);
+        r.title = [q.reasonLabel, q.reasonHint].filter(Boolean).join('\n');
+        qTd.appendChild(r);
+      } else if (q && q.matched === true && q.adoption && q.adoption !== '—') {
+        qTd.appendChild(el('span', 'quality-cell-reason', q.adoption));
+      }
+      tr.appendChild(qTd);
+
+      tr.appendChild(el('td', 'mono', s.lastAt ? fmtTime(s.lastAt) : '—'));
+      body.appendChild(tr);
+    }
+  }
+
+  function bindSessionControls() {
+    const group = $('sessionFilters');
+    if (group) {
+      group.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-filter]');
+        if (!btn) return;
+        sessionFilter = btn.dataset.filter || 'all';
+        for (const item of group.querySelectorAll('.chip')) {
+          item.classList.toggle('active', item === btn);
+        }
+        renderSessionTable();
+      });
+    }
+    const search = $('sessionSearch');
+    if (search) {
+      search.addEventListener('input', () => {
+        sessionQuery = search.value || '';
+        renderSessionTable();
+      });
+    }
+  }
+
   function reloadDataScript() {
     return new Promise((resolve) => {
       try {
@@ -408,6 +531,7 @@
   }
 
   $('refreshBtn').addEventListener('click', refresh);
+  bindSessionControls();
 
   const boot = async () => {
     if (globalThis.__PIRTEN_CONT_DATA__?.service === 'magpie-pirten-continuation') {

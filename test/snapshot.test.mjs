@@ -92,6 +92,8 @@ test('buildSnapshot shows raw session ids, first message preview, user counts an
     assert.equal(snap.sessions.suggestWrapUp, true)
     assert.equal(snap.quality.status, 'ok')
     assert.equal(snap.quality.rows, 1)
+    assert.equal(snap.quality.items.length, 1)
+    assert.equal(snap.quality.items[0].verdict, 'pass')
     assert.equal(snap.quality.matched, 1)
     assert.equal(snap.config.warnTurns, 80)
     assert.equal(snap.config.foldEnabled, false)

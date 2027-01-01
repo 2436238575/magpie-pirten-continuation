@@ -31,7 +31,7 @@
   - 默认 `stripContinuationFields: false`、`rotatePromptCacheKey: false`；仅在显式开启折叠时按原逻辑移除 `previous_response_id` / `conversation` 或轮换 `prompt_cache_key`（开启折叠可能触发上游 `invalid_vault_reference`，不建议日常启用）。
 - [service.mjs](service.mjs) + [lib/status-snapshot.mjs](lib/status-snapshot.mjs) + [lib/quality.mjs](lib/quality.mjs) + [page/](page/)（Magpie 插件宿主托管中继与监控页）：
   - 由 Magpie 的 Bun 插件宿主加载 `service.mjs`，启动前先探测 `http://127.0.0.1:18886/health`（命中则复用，避免终端 `magpie plugin list` 等临时宿主冲突）。
-  - 监控页通过定期原子写入的 `page/data.js` 展示状态（兼容 `connect-src 'none'` 沙箱，不发起 `fetch`）。新增“Pirten 账号与判卷概览”区，把只读接口返回的全部非敏感用户信息展示出来：接入提醒、额度状态、个人 4Q、通过率/合格/未通过/进行中/短会话豁免/真实合格、并发与升降档规则、质量档位与权益、档位额度与本期滚动额度/预审/缓冲、500 美元/7 天试算、判卷门槛与单会话上限、未通过原因分布、政策说明，以及接口返回的全部判卷明细行（录制时间、结果、采用状态、轮数、当前上下文、原因、冷静期截止）。中继会话计数区按用户要求**不做脱敏**，展示原会话 ID、首个用户消息前 15 字、调用计数、用户消息计数、最近请求时间，并尝试匹配 Pirten 只读判卷接口标记“合格 / 未通过 / 判定中 / 不计入判定 / 未匹配”；仍不展示密钥、随机 alias 或完整对话正文。
+  - 监控页通过定期原子写入的 `page/data.js` 展示状态（兼容 `connect-src 'none'` 沙箱，不发起 `fetch`）。页面采用分区导航与双栏概览布局：展示接口返回的非敏感账号信息（接入提醒、额度状态、个人 4Q、通过率与合格/未通过/进行中/豁免统计、质量档位与权益、档位额度进度条与预审/缓冲、未通过原因分布，以及可滚动的全部判卷明细行）。中继会话计数区按用户要求**不做脱敏**，以可筛选/搜索/点击复制的表格展示原会话 ID、首个用户消息前 15 字、调用计数、用户消息计数、最近请求时间，并匹配 Pirten 只读判卷接口标记“合格 / 未通过 / 判定中 / 不计入判定 / 未匹配”；仍不展示密钥、随机 alias 或完整对话正文。
   - `lib/quality.mjs` 只读访问 `GET https://free.pirten.com/contribute/quality`：令牌只从环境变量 `PIRTEN_QUALITY_TOKEN` / `PIRTEN_QUALITY_USER_AGENT` 或本地私有文件 `~/.config/magpie/pirten-continuation/quality-token` 读取，代码与快照中不包含任何登录凭据；接口返回的 `retract_token` 等操作令牌会在规范化时全部丢弃。匹配按本地会话最后请求开始/结束时间与判卷 `recorded_at` 的接近程度进行，用户消息数用于同时间窗口内的消歧，并做一对一贪心配对。
 - [lib/relay.mjs](lib/relay.mjs) + [bin/pirten-relay.mjs](bin/pirten-relay.mjs)（亦可独立运行 Node.js >= 22 进程）：
   - Magpie 中间件无法监听端口或发起网络请求，因此伪会话轮换与图片预处理运行在独立中继中。

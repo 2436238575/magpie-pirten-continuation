@@ -22,6 +22,13 @@
   </div>
 </header>
 
+<nav class="nav-bar" aria-label="页面分区">
+  <a href="#qualityCard">判卷概览</a>
+  <a href="#sessionCard">中继会话</a>
+  <a href="#relayCard">转发与渠道</a>
+  <a href="#configCard">当前配置</a>
+</nav>
+
 <main>
   <section class="notice" id="noticeBanner" hidden></section>
 
@@ -54,18 +61,24 @@
       <span class="meta" id="accountQualityMeta">正在读取只读判卷接口…</span>
     </div>
     <div class="quality-status" id="qualityStatus" hidden></div>
-    <div class="kv-grid quality-grid" id="qualitySummaryGrid"></div>
-    <div class="quality-sub">
-      <h3>未通过原因分布</h3>
-      <div class="reason-list" id="qualityReasons"></div>
+    <div class="quality-body">
+      <div class="quality-main">
+        <div class="kv-grid quality-grid" id="qualitySummaryGrid"></div>
+        <div class="quota-panel" id="qualityQuotaPanel" hidden></div>
+      </div>
+      <aside class="quality-side">
+        <div class="quality-sub quality-sub-first">
+          <h3>未通过原因分布</h3>
+          <div class="reason-list" id="qualityReasons"></div>
+        </div>
+      </aside>
     </div>
-    <div class="quality-sub">
-      <h3>政策说明</h3>
-      <div id="qualityPolicyHelp"></div>
-    </div>
-    <div class="quality-sub">
-      <h3>判卷明细（接口返回全部）</h3>
-      <div class="table-wrap">
+    <div class="quality-sub quality-detail-sub">
+      <div class="sub-head">
+        <h3>判卷明细</h3>
+        <span class="meta" id="qualityRowsCount"></span>
+      </div>
+      <div class="table-wrap scroll-box quality-table-box">
         <table class="tbl">
           <thead>
             <tr>
@@ -74,7 +87,7 @@
               <th>采用状态</th>
               <th>轮数</th>
               <th>当前上下文</th>
-              <th>原因</th>
+              <th class="col-reason">原因</th>
               <th>冷静期截止</th>
             </tr>
           </thead>
@@ -85,22 +98,49 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="card-head">
-      <h2>中继会话计数</h2>
-      <span class="meta" id="sessionMeta">展示会话 ID、首个用户消息前 15 字、调用计数与用户消息计数，并匹配 Pirten 只读判卷结果</span>
+  <section class="card" id="sessionCard">
+    <div class="card-head session-head">
+      <div class="head-title">
+        <h2>中继会话计数</h2>
+        <span class="meta" id="sessionMeta">展示会话 ID、首个用户消息前 15 字、调用计数与用户消息计数，并匹配 Pirten 只读判卷结果</span>
+      </div>
+      <div class="session-tools">
+        <div class="chip-group" id="sessionFilters" role="group" aria-label="会话筛选">
+          <button type="button" class="chip active" data-filter="all">全部</button>
+          <button type="button" class="chip" data-filter="near">临近阈值</button>
+          <button type="button" class="chip" data-filter="fail">未通过</button>
+          <button type="button" class="chip" data-filter="unmatched">未匹配</button>
+        </div>
+        <input type="search" class="search-input" id="sessionSearch" placeholder="搜索完整会话 ID / 首消息…" aria-label="搜索会话">
+      </div>
     </div>
-    <div class="session-list" id="sessionList"></div>
-    <p class="empty" id="sessionEmpty" hidden>暂无经由中继的 Pirten 会话记录</p>
+    <div class="table-wrap scroll-box session-table-box">
+      <table class="tbl session-tbl">
+        <thead>
+          <tr>
+            <th class="col-session">会话 ID（点击复制）/ 首条消息</th>
+            <th class="col-progress">调用计数</th>
+            <th>用户轮数</th>
+            <th>判卷状态</th>
+            <th>最近请求</th>
+          </tr>
+        </thead>
+        <tbody id="sessionBody"></tbody>
+      </table>
+    </div>
+    <div class="table-foot">
+      <p class="empty" id="sessionEmpty" hidden>暂无符合条件的 Pirten 会话记录</p>
+      <span class="meta" id="sessionShownMeta"></span>
+    </div>
   </section>
 
-  <div class="split">
-    <section class="card">
+  <div class="split" id="relayCard">
+    <section class="card split-card">
       <div class="card-head">
         <h2>最近中继转发</h2>
         <span class="meta" id="relayEventMeta">内存环形缓冲（最近 15 条）</span>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap scroll-box event-table-box">
         <table class="tbl">
           <thead>
             <tr>
@@ -117,12 +157,12 @@
       <p class="empty" id="relayEventEmpty" hidden>中继启动后暂无新的转发请求</p>
     </section>
 
-    <section class="card">
+    <section class="card split-card">
       <div class="card-head">
         <h2>最近 Pirten 渠道请求</h2>
         <span class="meta" id="usageMeta">来源：usage.jsonl（不含正文）</span>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap scroll-box event-table-box">
         <table class="tbl">
           <thead>
             <tr>
@@ -139,12 +179,12 @@
     </section>
   </div>
 
-  <section class="card">
+  <section class="card" id="configCard">
     <div class="card-head">
       <h2>当前配置与边界</h2>
       <span class="meta" id="cfgMeta">—</span>
     </div>
-    <div class="kv-grid" id="cfgGrid"></div>
+    <div class="kv-grid cfg-grid" id="cfgGrid"></div>
   </section>
 </main>
 </body>
